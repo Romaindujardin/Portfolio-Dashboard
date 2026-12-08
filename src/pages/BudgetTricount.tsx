@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Plus,
@@ -8,6 +8,7 @@ import {
   Search,
   CheckCircle2,
   ChevronDown,
+  ArrowRightLeft,
   ChevronUp,
   DollarSign,
   X,
@@ -37,7 +38,9 @@ import {
   saveMonthlyConfig,
   calculateMonthlyBudgetSummary,
   isPlacementPocket,
+  isSettlementPocket,
   syncTricountWithDatabase,
+  buildSettlementExpense,
 } from "../utils/tricountStorage";
 import {
   getSavingsStrategyForMonth,
@@ -118,6 +121,13 @@ const BudgetTricount: React.FC = () => {
   const [isIncomeModalOpen, setIsIncomeModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showAddMenu, setShowAddMenu] = useState(false);
+
+  // Modale de règlement de l'équilibre (dépense d'équilibrage)
+  const [isSettleModalOpen, setIsSettleModalOpen] = useState(false);
+  const [settlePocketId, setSettlePocketId] = useState<string>("unallocated");
+  const [settleSubPocketId, setSettleSubPocketId] = useState<string>("");
+  const [settleLabel, setSettleLabel] = useState<string>("");
+  const settleSubmittingRef = useRef(false);
 
   // Formulaire de dépense / placement
   const [formDate, setFormDate] = useState(() =>
@@ -213,6 +223,27 @@ const BudgetTricount: React.FC = () => {
   const summary = useMemo(() => {
     return calculateMonthlyBudgetSummary(selectedMonth, strategy);
   }, [selectedMonth, expenses, incomes, monthlyConfig, strategy]);
+
+  // Règlement de l'équilibre : possible uniquement en couple et avec une dette réelle
+  const canSettle =
+    !isSoloMode &&
+    summary.balance.debtor !== "none" &&
+    summary.balance.creditor !== "none" &&
+    summary.balance.transferAmount > 0;
+  const settlementDebtorName =
+    summary.balance.debtor === "person1" ? p1Name : p2Name;
+  const settlementCreditorName =
+    summary.balance.creditor === "person1" ? p1Name : p2Name;
+
+  // Date du règlement : aujourd'hui si le mois est en cours, sinon le dernier jour du mois
+  const settlementDate = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (today.startsWith(selectedMonth)) return today;
+    const [year, month] = selectedMonth.split("-").map(Number);
+    if (!year || !month) return `${selectedMonth}-01`;
+    const lastDay = new Date(year, month, 0).getDate();
+    return `${selectedMonth}-${String(lastDay).padStart(2, "0")}`;
+  }, [selectedMonth]);
 
   // Répartition prorata dynamique basée sur les revenus du mois
   const totalMonthlyIncome = (summary.p1Income || 0) + (summary.p2Income || 0);
@@ -411,6 +442,69 @@ const BudgetTricount: React.FC = () => {
         : formNature === "placement"
           ? `Placement ajouté avec succès (${formatMonthLabel(expenseMonth)}) !`
           : `Dépense ajoutée avec succès (${formatMonthLabel(expenseMonth)}) !`,
+    );
+  };
+
+  // Ouvrir le popup de règlement de l'équilibre
+  const handleOpenSettlement = () => {
+    if (!canSettle) return;
+    settleSubmittingRef.current = false;
+    setSettlePocketId("unallocated");
+    setSettleSubPocketId("");
+    setSettleLabel(
+      `Règlement du solde — ${settlementDebtorName} → ${settlementCreditorName}`,
+    );
+    setIsSettleModalOpen(true);
+  };
+
+  // Enregistrer la dépense d'équilibrage dans la poche choisie
+  const handleConfirmSettlement = (e: React.FormEvent) => {
+    e.preventDefault();
+    // Verrou anti double-soumission : une seule écriture par ouverture.
+    if (settleSubmittingRef.current) return;
+    settleSubmittingRef.current = true;
+    const debtor = summary.balance.debtor;
+    const creditor = summary.balance.creditor;
+    const amount = summary.balance.transferAmount;
+    if (debtor === "none" || creditor === "none" || amount <= 0) {
+      setIsSettleModalOpen(false);
+      return;
+    }
+
+    const pocket = strategy.pockets.find((p) => p.id === settlePocketId);
+    const subItem = pocket?.subItems?.find((s) => s.id === settleSubPocketId);
+    const debtorName = debtor === "person1" ? p1Name : p2Name;
+    const creditorName = creditor === "person1" ? p1Name : p2Name;
+
+    const settlement = buildSettlementExpense({
+      amount,
+      debtor,
+      creditor,
+      month: selectedMonth,
+      date: settlementDate,
+      pocketId: settlePocketId,
+      pocketName: pocket
+        ? pocket.name
+        : settlePocketId === "unallocated"
+          ? "Autre / Non classé"
+          : "",
+      subPocketId: subItem ? subItem.id : undefined,
+      subPocketName: subItem ? subItem.name : undefined,
+      label: settleLabel,
+      notes: `Équilibre Tricount ${formatMonthLabel(selectedMonth)} — ${debtorName} → ${creditorName}`,
+    });
+
+    if (!settlement) {
+      settleSubmittingRef.current = false;
+      showToast("Impossible d'enregistrer le règlement : montant invalide.");
+      return;
+    }
+
+    addOrUpdateExpense(settlement);
+    setIsSettleModalOpen(false);
+    setExpandedPockets((prev) => ({ ...prev, [settlement.pocketId]: true }));
+    showToast(
+      `Règlement de ${formatEur(amount)} enregistré — ${debtorName} → ${creditorName}`,
     );
   };
 
@@ -759,11 +853,13 @@ const BudgetTricount: React.FC = () => {
             </div>
             <div className="flex items-center justify-center gap-2 text-xs text-[#555555] mt-2">
               <span style={p1Theme.textStyle} className="font-medium">
-                Payé {p1Name}: {formatEur(summary.balance.totalP1Paid)}
+                Payé {p1Name}:{" "}
+                {formatEur(summary.p1BudgetPaid ?? summary.balance.totalP1Paid)}
               </span>
               •
               <span style={p2Theme.textStyle} className="font-medium">
-                {p2Name}: {formatEur(summary.balance.totalP2Paid)}
+                {p2Name}:{" "}
+                {formatEur(summary.p2BudgetPaid ?? summary.balance.totalP2Paid)}
               </span>
             </div>
           </div>
@@ -819,7 +915,34 @@ const BudgetTricount: React.FC = () => {
         </div>
 
         {/* 4. Équilibrage Tricount */}
-        <div className="card flex flex-col items-center justify-center text-center">
+        <div
+          className={`card flex flex-col items-center justify-center text-center transition ${
+            canSettle ? "cursor-pointer group hover:border-[#c8a55e]/40" : ""
+          }`}
+          onClick={canSettle ? handleOpenSettlement : undefined}
+          onKeyDown={
+            canSettle
+              ? (e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleOpenSettlement();
+                  }
+                }
+              : undefined
+          }
+          role={canSettle ? "button" : undefined}
+          tabIndex={canSettle ? 0 : undefined}
+          aria-label={
+            canSettle
+              ? `Ajouter une dépense de ${formatEur(summary.balance.transferAmount)} pour équilibrer les comptes`
+              : undefined
+          }
+          title={
+            canSettle
+              ? "Ajouter la dépense d'équilibrage dans une poche de la stratégie"
+              : undefined
+          }
+        >
           <span className="text-sm font-medium text-[#8a8a8a]">
             Équilibre Tricount
           </span>
@@ -873,6 +996,10 @@ const BudgetTricount: React.FC = () => {
                   </strong>{" "}
                   pour clore {formatMonthLabel(selectedMonth).split(" ")[0]}
                 </p>
+                <span className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-[#c8a55e] opacity-80 group-hover:opacity-100 transition">
+                  <ArrowRightLeft size={11} />
+                  Cliquer pour équilibrer
+                </span>
               </div>
             )}
           </div>
@@ -1532,6 +1659,11 @@ const BudgetTricount: React.FC = () => {
                                             ↳ {exp.subPocketName}
                                           </span>
                                         )}
+                                        {exp.source === "settlement" && (
+                                          <span className="text-[9px] px-1.5 py-0.5 rounded font-semibold bg-[#c8a55e]/15 text-[#c8a55e] border border-[#c8a55e]/30">
+                                            Règlement
+                                          </span>
+                                        )}
                                         {exp.source === "bank_import" && (() => {
                                           const badge = getBankBadgeInfo(exp.bankAccount, exp.payerPersonId);
                                           return (
@@ -2070,6 +2202,11 @@ const BudgetTricount: React.FC = () => {
                                                     ? "Investissement"
                                                     : "Épargne"}
                                           </span>
+                                          {exp.source === "settlement" && (
+                                            <span className="text-[9px] px-1.5 py-0.5 rounded font-semibold bg-[#c8a55e]/15 text-[#c8a55e] border border-[#c8a55e]/30">
+                                              Règlement
+                                            </span>
+                                          )}
                                           {exp.source === "bank_import" && (() => {
                                             const badge = getBankBadgeInfo(exp.bankAccount, exp.payerPersonId);
                                             return (
@@ -2577,6 +2714,161 @@ const BudgetTricount: React.FC = () => {
                     : formNature === "placement"
                       ? "Confirmer le placement"
                       : "Ajouter la dépense"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE : RÉGLER L'ÉQUILIBRE EN UNE DÉPENSE */}
+      {isSettleModalOpen && canSettle && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[#111111] dark:bg-[#1a1a1a] rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[rgba(255,255,255,0.06)] space-y-4 animate-scale-up text-xs">
+            <div className="flex items-center justify-between border-b border-[rgba(255,255,255,0.06)] pb-3">
+              <h3 className="text-base font-bold text-[#f5f5f5] flex items-center gap-2">
+                <ArrowRightLeft className="text-[#c8a55e]" size={17} />
+                Régler l'équilibre du mois
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsSettleModalOpen(false)}
+                className="text-[#555555] hover:text-[#f5f5f5]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[#c8a55e]/25 bg-[#161616] p-3.5 space-y-1.5">
+              <p className="text-sm font-bold text-[#f5f5f5]">
+                <span
+                  style={
+                    summary.balance.debtor === "person1"
+                      ? p1Theme.textStyle
+                      : p2Theme.textStyle
+                  }
+                >
+                  {settlementDebtorName}
+                </span>{" "}
+                doit{" "}
+                <span className="text-[#c8a55e] font-extrabold text-base">
+                  {formatEur(summary.balance.transferAmount)}
+                </span>{" "}
+                à{" "}
+                <span
+                  style={
+                    summary.balance.creditor === "person1"
+                      ? p1Theme.textStyle
+                      : p2Theme.textStyle
+                  }
+                >
+                  {settlementCreditorName}
+                </span>
+              </p>
+              <p className="text-[11px] leading-relaxed text-[#8a8a8a]">
+                Une dépense de {formatEur(summary.balance.transferAmount)} sera
+                ajoutée, payée par{" "}
+                <strong className="text-[#f5f5f5]">{settlementDebtorName}</strong>{" "}
+                et imputée à 100 % à{" "}
+                <strong className="text-[#f5f5f5]">
+                  {settlementCreditorName}
+                </strong>
+                . La dette est soldée et le budget du mois reste inchangé.
+              </p>
+            </div>
+
+            <form onSubmit={handleConfirmSettlement} className="space-y-4">
+              <div>
+                <label className="block font-bold text-[#8a8a8a] mb-1">
+                  Poche de la dépense
+                </label>
+                <select
+                  value={settlePocketId}
+                  onChange={(e) => {
+                    setSettlePocketId(e.target.value);
+                    setSettleSubPocketId("");
+                  }}
+                  className="input-field w-full py-2"
+                >
+                  <option value="unallocated">Autres / Non classé</option>
+                  {strategy.pockets.filter((p) => isSettlementPocket(p)).length >
+                    0 && (
+                    <optgroup label="Charges fixes, dépenses de vie & loisirs">
+                      {strategy.pockets
+                        .filter((p) => isSettlementPocket(p))
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.allocationValue}{" "}
+                            {p.allocationType === "percent" ? "%" : "€"})
+                          </option>
+                        ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+
+              {(() => {
+                const curPocket = strategy.pockets.find(
+                  (p) => p.id === settlePocketId,
+                );
+                if (
+                  !curPocket ||
+                  !curPocket.subItems ||
+                  curPocket.subItems.length === 0
+                )
+                  return null;
+                return (
+                  <div>
+                    <label className="block font-bold text-[#8a8a8a] mb-1">
+                      Sous-poche de "{curPocket.name}" (Optionnel)
+                    </label>
+                    <select
+                      value={settleSubPocketId}
+                      onChange={(e) => setSettleSubPocketId(e.target.value)}
+                      className="input-field w-full py-2"
+                    >
+                      <option value="">
+                        -- Aucune sous-poche (Dépense globale) --
+                      </option>
+                      {curPocket.subItems.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.name}
+                          {sub.amount > 0 ? ` (${formatEur(sub.amount)}/m)` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })()}
+
+              <div>
+                <label className="block font-bold text-[#8a8a8a] mb-1">
+                  Libellé de la dépense
+                </label>
+                <input
+                  type="text"
+                  value={settleLabel}
+                  onChange={(e) => setSettleLabel(e.target.value)}
+                  placeholder="Règlement du solde..."
+                  className="input-field w-full py-2"
+                />
+              </div>
+
+              <p className="text-[10px] text-[#555555] leading-relaxed">
+                Datée du {settlementDate}. Le règlement reste visible dans la
+                poche choisie mais n'entre pas dans les dépenses réelles du mois.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[rgba(255,255,255,0.06)]">
+                <button
+                  type="button"
+                  onClick={() => setIsSettleModalOpen(false)}
+                  className="btn-secondary py-2"
+                >
+                  Annuler
+                </button>
+                <button type="submit" className="btn-primary py-2 px-5 font-bold">
+                  Équilibrer les comptes
                 </button>
               </div>
             </form>

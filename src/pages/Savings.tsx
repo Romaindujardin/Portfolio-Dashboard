@@ -39,6 +39,7 @@ import {
   getCurrentMonthKey,
   formatMonthLabel,
   isPlacementPocket,
+  isPlacementExpense,
 } from "../utils/tricountStorage";
 import { getUserAccentColor } from "../utils/theme";
 import SavingsProjectionPanel from "../components/SavingsProjectionPanel";
@@ -175,9 +176,7 @@ export const Savings: React.FC = () => {
       const strat = getSavingsStrategyForMonth(m, currentUser);
       const pocket = strat.pockets.find((p) => p.id === exp.pocketId);
 
-      const isPlacement =
-        isPlacementPocket(pocket) ||
-        exp.nature === "placement";
+      const isPlacement = isPlacementExpense(exp, pocket);
 
       if (isPlacement) {
         list.push({

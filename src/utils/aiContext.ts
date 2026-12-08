@@ -41,6 +41,7 @@ import {
   getStoredExpenses,
   getStoredIncomes,
   isPlacementPocket,
+  isSettlementExpense,
 } from "./tricountStorage";
 import { getUserSettings } from "./userSettings";
 import {
@@ -743,7 +744,12 @@ export const buildBudgetContext = (
   const strategy = getSavingsStrategy(userId);
   const summary = calculateMonthlyBudgetSummary(monthKey, strategy);
 
-  if (expenses.length === 0 && incomes.length === 0) {
+  // Les règlements d'équilibre soldent une dette entre les personnes : ils ne
+  // sont pas des dépenses réelles et ne doivent pas apparaître dans le contexte
+  // transmis à l'IA (compteur, principales dépenses, totaux payés).
+  const budgetExpenses = expenses.filter((e) => !isSettlementExpense(e));
+
+  if (budgetExpenses.length === 0 && incomes.length === 0) {
     return {
       text: `Aucune dépense ni revenu saisi pour le mois de ${formatMonthLabel(monthKey)} (${monthKey}).`,
       count: 0,
@@ -756,7 +762,7 @@ export const buildBudgetContext = (
   );
   parts.push(`- Revenus réels perçus : ${formatEur(summary.totalIncome)}`);
   parts.push(
-    `- Dépenses réelles courantes de vie : ${formatEur(summary.totalExpenses)} (${expenses.length} opération(s))`,
+    `- Dépenses réelles courantes de vie : ${formatEur(summary.totalExpenses)} (${budgetExpenses.length} opération(s))`,
   );
   parts.push(
     `- Reste à vivre / Capacité résiduelle : ${formatEur(summary.realSavingsAmount)} (${formatPercent(summary.realSavingsRate)} des revenus)`,
@@ -773,7 +779,7 @@ export const buildBudgetContext = (
     const p2Name = strategy.household.person2?.name || "Personne 2";
     if (summary.balance) {
       parts.push(
-        `- Dépenses payées : ${p1Name} ${formatEur(summary.balance.totalP1Paid)} · ${p2Name} ${formatEur(summary.balance.totalP2Paid)}`,
+        `- Dépenses payées : ${p1Name} ${formatEur(summary.p1BudgetPaid ?? summary.balance.totalP1Paid)} · ${p2Name} ${formatEur(summary.p2BudgetPaid ?? summary.balance.totalP2Paid)}`,
       );
       if (summary.balance.transferAmount > 0) {
         const debtorName = summary.balance.debtor === "person1" ? p1Name : p2Name;
@@ -788,7 +794,7 @@ export const buildBudgetContext = (
   }
 
   // Les 5 plus grosses dépenses du mois
-  const topExpenses = [...expenses]
+  const topExpenses = [...budgetExpenses]
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 5);
   if (topExpenses.length > 0) {
@@ -801,7 +807,7 @@ export const buildBudgetContext = (
 
   return {
     text: parts.join("\n\n"),
-    count: expenses.length,
+    count: budgetExpenses.length,
   };
 };
 
@@ -1112,7 +1118,9 @@ export const getAiContextPreview = async (
 
   try {
     const currentMonth = getCurrentMonthKey();
-    const exp = getExpensesForMonth(currentMonth);
+    const exp = getExpensesForMonth(currentMonth).filter(
+      (e) => !isSettlementExpense(e),
+    );
     const totalExp = exp.reduce((s, e) => s + (e.amount || 0), 0);
     budget = `${exp.length} dépense(s) (${formatEur(totalExp)})`;
   } catch (error) {

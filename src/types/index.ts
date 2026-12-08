@@ -281,7 +281,7 @@ export interface TricountExpense {
   subPocketName?: string; // Nom de la sous-poche / sous-poste
   splitMethod: TricountSplitMethod; // Méthode de répartition (50/50, prorata, ou 100% à l'un)
   nature?: TricountOperationNature; // "expense" (dépense de vie) ou "placement" (virement d'épargne/investissement)
-  source?: "manual" | "bank_import";
+  source?: "manual" | "bank_import" | "settlement"; // "settlement" = règlement d'équilibre entre les personnes
   bankAccount?: string;
   bankReference?: string;
   bankRowId?: string;
@@ -364,6 +364,8 @@ export interface MonthlyBudgetSummary {
   realSavingsRate: number; // (realSavingsAmount / totalIncome) * 100
   p1SavingsAmount?: number; // Capacité réelle d'épargne de Personne 1
   p2SavingsAmount?: number; // Capacité réelle d'épargne de Personne 2
+  p1BudgetPaid?: number; // Total payé par Personne 1, hors règlements d'équilibre
+  p2BudgetPaid?: number; // Total payé par Personne 2, hors règlements d'équilibre
   p1LivingDue?: number;
   p2LivingDue?: number;
   totalPlacements: number; // Total déjà réellement placé / viré vers les placements

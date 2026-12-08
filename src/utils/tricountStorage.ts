@@ -47,6 +47,49 @@ export const isPlacementPocket = (
   return pocket.category !== "fixed_expense";
 };
 
+/** Un règlement d'équilibre entre les deux personnes (et non une dépense de vie). */
+export const isSettlementExpense = (
+  expense?: Pick<TricountExpense, "source"> | null,
+): boolean => expense?.source === "settlement";
+
+/**
+ * Vrai si l'opération est un versement d'épargne / placement. Un règlement
+ * d'équilibre n'en est jamais un, même lorsqu'il est rangé dans une poche
+ * classée « placement » (ex. une poche loisir) : il ne doit donc pas gonfler
+ * le capital suivi ni le journal des versements de la page Épargne.
+ */
+export const isPlacementExpense = (
+  expense?: {
+    nature?: TricountOperationNature;
+    source?: TricountExpense["source"];
+  } | null,
+  pocket?: {
+    category?: PocketCategory | "other";
+    pocketType?: "expense" | "placement";
+  } | null,
+): boolean => {
+  if (!expense || isSettlementExpense(expense)) return false;
+  return isPlacementPocket(pocket) || expense.nature === "placement";
+};
+
+/**
+ * Poches dans lesquelles un règlement d'équilibre peut être enregistré : les
+ * dépenses de vie (charges fixes et loisirs), jamais l'épargne ou les
+ * placements. Le règlement reste une dépense visible dans la liste, mais il
+ * est neutre pour le budget (voir calculateMonthlyBudgetSummary).
+ */
+export const isSettlementPocket = (
+  pocket?: {
+    category?: PocketCategory | "other";
+    pocketType?: "expense" | "placement";
+  } | null,
+): boolean => {
+  if (!pocket) return false;
+  if (pocket.pocketType === "placement") return false;
+  if (pocket.pocketType === "expense") return true;
+  return pocket.category === "fixed_expense" || pocket.category === "leisure";
+};
+
 const STORAGE_KEY_EXPENSES = "portfolio_tricount_expenses";
 const STORAGE_KEY_INCOMES = "portfolio_tricount_incomes";
 const STORAGE_KEY_CONFIGS = "portfolio_tricount_monthly_configs";
@@ -280,6 +323,66 @@ export const addOrUpdateExpense = (expense: TricountExpense): void => {
     all.push(expense);
   }
   saveStoredExpenses(all);
+};
+
+export interface TricountSettlementInput {
+  amount: number;
+  debtor: TricountPayer;
+  creditor: TricountPayer;
+  month: string;
+  date?: string;
+  pocketId?: string;
+  pocketName?: string;
+  subPocketId?: string;
+  subPocketName?: string;
+  label?: string;
+  notes?: string;
+  id?: string;
+  createdAt?: number;
+}
+
+/**
+ * Construit la dépense qui solde l'équilibre Tricount du mois.
+ *
+ * Le débiteur paie une dépense imputée à 100 % au créancier : son net
+ * (`payé − dû`) augmente exactement du montant, ce qui ramène la dette à zéro
+ * sans toucher aux autres dépenses du mois. L'opération est enregistrée comme
+ * une dépense de vie classique, dans la poche choisie par l'utilisateur.
+ */
+export const buildSettlementExpense = (
+  input: TricountSettlementInput,
+): TricountExpense | null => {
+  const rawAmount = Number(input.amount);
+  const amount = Math.round(rawAmount * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (input.debtor === input.creditor) return null;
+
+  const month = (input.month || "").trim();
+  if (!month) return null;
+
+  const pocketId = input.pocketId || "unallocated";
+  const pocketName =
+    input.pocketName || (pocketId === "unallocated" ? "Autre / Non classé" : "");
+
+  return {
+    id:
+      input.id ||
+      `exp-settle-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    month,
+    date: input.date || `${month}-01`,
+    label: (input.label || "").trim() || "Règlement de l'équilibre Tricount",
+    amount,
+    payerPersonId: input.debtor,
+    pocketId,
+    pocketName,
+    subPocketId: input.subPocketId || undefined,
+    subPocketName: input.subPocketName || undefined,
+    nature: "expense",
+    splitMethod: `100_${input.creditor}` as TricountSplitMethod,
+    source: "settlement",
+    notes: (input.notes || "").trim() || undefined,
+    createdAt: input.createdAt ?? Date.now(),
+  };
 };
 
 export const deleteExpense = (id: string, userId: string = "Romain"): void => {
@@ -694,8 +797,29 @@ export const calculateMonthlyBudgetSummary = (
     strategy.household,
   );
 
-  // 1. Séparer rigoureusement les dépenses réelles de vie des placements/épargne
-  const livingExpensesList = expenses.filter((e) => {
+  // 1. Séparer rigoureusement les dépenses réelles de vie des placements/épargne.
+  // Les règlements d'équilibre soldent une dette entre les deux personnes : ils
+  // restent visibles dans la liste et comptent dans calculateTricountBalance,
+  // mais ne sont ni une dépense de vie ni un placement. Sans cette exclusion,
+  // régler le solde gonflerait les dépenses du mois et ferait baisser la
+  // capacité d'épargne du créancier, qui reçoit pourtant l'argent.
+  const budgetExpenses = expenses.filter((e) => !isSettlementExpense(e));
+
+  const p1BudgetPaid =
+    Math.round(
+      budgetExpenses
+        .filter((e) => e.payerPersonId === "person1")
+        .reduce((sum, e) => sum + (e.amount || 0), 0) * 100,
+    ) / 100;
+  const p2BudgetPaid = isSolo
+    ? 0
+    : Math.round(
+        budgetExpenses
+          .filter((e) => e.payerPersonId === "person2")
+          .reduce((sum, e) => sum + (e.amount || 0), 0) * 100,
+      ) / 100;
+
+  const livingExpensesList = budgetExpenses.filter((e) => {
     const pocket = strategy.pockets.find((p) => p.id === e.pocketId);
     if (pocket && isPlacementPocket(pocket)) return false;
     if (e.nature === "placement") return false;
@@ -703,7 +827,7 @@ export const calculateMonthlyBudgetSummary = (
     return !isPlacementPocket(pocket);
   });
 
-  const placementExpensesList = expenses.filter((e) => {
+  const placementExpensesList = budgetExpenses.filter((e) => {
     const pocket = strategy.pockets.find((p) => p.id === e.pocketId);
     if (pocket && isPlacementPocket(pocket)) return true;
     if (e.nature === "placement") return true;
@@ -1095,6 +1219,8 @@ export const calculateMonthlyBudgetSummary = (
     realSavingsRate,
     p1SavingsAmount,
     p2SavingsAmount,
+    p1BudgetPaid,
+    p2BudgetPaid,
     p1LivingDue,
     p2LivingDue,
     totalPlacements: Math.round(totalPlacements * 100) / 100,
