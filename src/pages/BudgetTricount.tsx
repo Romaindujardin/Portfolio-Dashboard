@@ -917,7 +917,7 @@ const BudgetTricount: React.FC = () => {
         {/* 4. Équilibrage Tricount */}
         <div
           className={`card flex flex-col items-center justify-center text-center transition ${
-            canSettle ? "cursor-pointer group hover:border-[#c8a55e]/40" : ""
+            canSettle ? "cursor-pointer hover:border-[#c8a55e]/40" : ""
           }`}
           onClick={canSettle ? handleOpenSettlement : undefined}
           onKeyDown={
@@ -935,11 +935,6 @@ const BudgetTricount: React.FC = () => {
           aria-label={
             canSettle
               ? `Ajouter une dépense de ${formatEur(summary.balance.transferAmount)} pour équilibrer les comptes`
-              : undefined
-          }
-          title={
-            canSettle
-              ? "Ajouter la dépense d'équilibrage dans une poche de la stratégie"
               : undefined
           }
         >
@@ -996,10 +991,6 @@ const BudgetTricount: React.FC = () => {
                   </strong>{" "}
                   pour clore {formatMonthLabel(selectedMonth).split(" ")[0]}
                 </p>
-                <span className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-[#c8a55e] opacity-80 group-hover:opacity-100 transition">
-                  <ArrowRightLeft size={11} />
-                  Cliquer pour équilibrer
-                </span>
               </div>
             )}
           </div>
