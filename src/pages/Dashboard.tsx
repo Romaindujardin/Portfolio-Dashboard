@@ -823,11 +823,7 @@ const Dashboard: React.FC = () => {
       // Même règle que getOverview : un cash connu compte toujours, même
       // sans position. Sinon on retombe sur le solde total du compte.
       const totalVal =
-        cashEur != null
-          ? cashEur + holdingsTotal
-          : hasHoldings
-          ? Math.max(balanceEur, holdingsTotal)
-          : balanceEur;
+        cashEur != null ? cashEur + holdingsTotal : balanceEur;
 
       const pnl = hasHoldings ? holdingsTotal - holdingsCost : 0;
       const holdingsVal = hasHoldings ? holdingsTotal : 0;

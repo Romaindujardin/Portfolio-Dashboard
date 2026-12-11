@@ -29,6 +29,7 @@ import {
 import { getUserCredential } from "./server/services/authService.js";
 import {
   migrateLegacyBoursoCredentials,
+  purgeBoursoPasswordSecrets,
   sanitizeBoursoConnectorMetadata,
 } from "./server/services/boursoSidecarService.js";
 
@@ -437,9 +438,12 @@ const boursoMigrated = migrateLegacyBoursoCredentials(
 const boursoMetadataSanitized = sanitizeBoursoConnectorMetadata(
   dbManager.getDatabase(),
 );
-if (boursoMigrated || boursoMetadataSanitized) {
+const boursoPasswordsPurged = purgeBoursoPasswordSecrets(
+  dbManager.getDatabase(),
+);
+if (boursoMigrated || boursoMetadataSanitized || boursoPasswordsPurged) {
   console.log(
-    `🔐 Identifiants BoursoBank migrés vers le coffre du profil propriétaire.`,
+    `🔐 Identifiant BoursoBank conservé, mot de passe supprimé du coffre.`,
   );
 }
 hardenDataPermissions();

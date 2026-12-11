@@ -108,7 +108,7 @@ Cette commande démarre simultanément :
 - **Authentification par profil** : chaque profil (Romain / Sophie) possède son propre mot de passe (8 caractères minimum). Le serveur émet un cookie de session `portfolio_session` **HttpOnly**, `SameSite=Lax`, valable 7 jours. Les routes `/api` protégées refusent toute requête sans session (seules la santé, la connexion et le callback OAuth restent publics), et un `user_id` différent de la session est rejeté (`403 USER_MISMATCH`). Un changement de mot de passe invalide les anciens jetons.
 - **Création de profil protégée** : en production, `/auth/setup` exige `AUTH_SETUP_TOKEN` (16 caractères minimum, à générer avec `openssl rand -hex 24`). Sans ce jeton, la création de profil est désactivée ; les profils existants continuent de fonctionner. Le code est saisi une fois dans l'interface, puis pour chaque nouveau profil.
 - **GET sans effet de bord** : le nettoyage des doublons d'autorisations bancaires n'est plus déclenché par une lecture. Il s'exécute après une synchronisation bancaire (BoursoBank, BNP, Fortuneo) ou via `POST /api/portfolio/transactions/cleanup-duplicates`.
-- **Coffre de secrets** : les clés API Gemini, Binance, Etherscan, CoinGecko et OpenSea, ainsi que les identifiants BoursoBank, le numéro client BNP et l'identifiant Fortuneo, ne sont pas stockés dans le navigateur ni dans `user_settings`. Ils sont chiffrés au repos en **AES-256-GCM** dans la table `user_secrets`, rattachés au profil, et ne sont jamais renvoyés en clair par l'API. Les mots de passe et codes secrets BNP/Fortuneo ne sont jamais enregistrés : ils sont saisis à chaque synchronisation. Les appels authentifiés Gemini, Etherscan, CoinGecko, Binance et OpenSea passent par des proxies serveur.
+- **Coffre de secrets** : les clés API Gemini, Binance, Etherscan, CoinGecko et OpenSea, ainsi que l'identifiant client BoursoBank, le numéro client BNP et l'identifiant Fortuneo, ne sont pas stockés dans le navigateur ni dans `user_settings`. Ils sont chiffrés au repos en **AES-256-GCM** dans la table `user_secrets`, rattachés au profil, et ne sont jamais renvoyés en clair par l'API. Le mot de passe BoursoBank et les codes secrets BNP/Fortuneo ne sont jamais enregistrés : ils sont saisis à chaque synchronisation. Les appels authentifiés Gemini, Etherscan, CoinGecko, Binance et OpenSea passent par des proxies serveur.
 - **Administration** : la configuration globale Enable Banking (Application ID, clé PEM, URL de retour) n'est modifiable que par les profils listés dans `ADMIN_USERS` (séparés par des virgules). Si la variable est absente, le profil le plus ancien fait office d'administrateur ; `canManage=false` est renvoyé aux autres profils et l'API répond `403` sur toute mutation.
 - **En-têtes de sécurité** : Express applique une CSP **Report-Only** par défaut et collecte les violations sur `/api/csp-report`. Après analyse, `CSP_MODE=enforce` active le blocage. Caddy ne duplique pas la CSP : Express reste la source unique pour que le mode soit réellement appliqué. Les autres en-têtes (HSTS, `X-Frame-Options`, `Permissions-Policy`, COOP/CORP) sont posés par les deux couches.
 - **Clés locales** : `data/.portfolio-secret` (chiffrement des secrets) et `data/.portfolio-session-secret` (signature des sessions) sont générés automatiquement en `0600`. Sauvegardez-les avec la base : sans eux, les secrets et sessions existants ne peuvent plus être déchiffrés/validés. On peut aussi fournir `PORTFOLIO_SECRET_KEY` et `PORTFOLIO_SESSION_SECRET`.
@@ -141,7 +141,7 @@ Pour trois banques, l'application peut utiliser un **sidecar local en lecture se
 
 | Banque | Dépôt | Commande détectée | Identifiants |
 | :--- | :--- | :--- | :--- |
-| **BoursoBank** | `bourso-cli` | `bourso-cli` (`BOURSO_CLI_PATH`) | identifiant + mot de passe mémorisables dans le coffre chiffré |
+| **BoursoBank** | `bourso-cli` | `bourso-cli` (`BOURSO_CLI_PATH`) | identifiant client mémorisable ; mot de passe saisi à chaque synchro |
 | **BNP Paribas** | [Romaindujardin/bnp-cli](https://github.com/Romaindujardin/bnp-cli) | `bnp-direct` (`BNP_CLI_PATH`) | numéro client mémorisable ; code secret 6 chiffres saisi à chaque synchro |
 | **Fortuneo** | [Romaindujardin/fortuneo-cli](https://github.com/Romaindujardin/fortuneo-cli) | `fortuneo-sidecar` (`FORTUNEO_CLI_PATH`) | identifiant mémorisable ; mot de passe saisi à chaque synchro |
 
@@ -150,7 +150,7 @@ Pour trois banques, l'application peut utiliser un **sidecar local en lecture se
 - Dès qu'une connexion sidecar existe pour une banque, **Enable Banking n'est plus utilisé pour cette banque** : les connexions DSP2 correspondantes sont marquées `sidecarLinked` et leurs comptes sont archivés pour éviter les doublons.
 - Une synchronisation Enable Banking forcée sur une banque remplacée est refusée avec le code `SIDECAR_PRIORITY`.
 - Si le sidecar est retiré, les connexions Enable Banking redeviennent disponibles.
-- **« Tout synchroniser »** exécute les sidecars BoursoBank. BNP et Fortuneo exigent un code secret à chaque exécution : ils renvoient `CREDENTIALS_REQUIRED` et l'interface invite à saisir les identifiants dans le modal sidecar.
+- **« Tout synchroniser »** ne lance pas les sidecars BoursoBank, BNP et Fortuneo : ils exigent un code secret à chaque exécution. La synchronisation globale les renvoie en `CREDENTIALS_REQUIRED` et l'interface invite à saisir les identifiants dans le modal sidecar.
 
 ### Installation
 
@@ -166,7 +166,7 @@ pipx install "git+https://github.com/Romaindujardin/fortuneo-cli.git@v0.2.0"
 Installez BoursoBank selon son propre dépôt, puis définissez `BOURSO_CLI_PATH`, `BNP_CLI_PATH` et `FORTUNEO_CLI_PATH` dans `.env` (ou placez les binaires dans le `PATH` pour BNP et Fortuneo).
 
 > [!IMPORTANT]
-> Le sidecar BoursoBank utilise la commande `summary` du CLI pour lire le cash réel du compte-titres. Utilisez une version du fork qui expose cette commande (0.5.3 ou plus). Avec une version plus ancienne, les comptes-titres sont synchronisés en `partial` et le cash reste inchangé.
+> Le sidecar BoursoBank utilise la commande `summary` du CLI pour lire le cash réel du compte-titres. Utilisez une version du fork qui expose cette commande (0.5.3 ou plus). Avec une version plus ancienne, les comptes-titres sont synchronisés en `partial` ; le cash est effacé et le solde du compte sert de valeur de repli.
 
 ### Validation forte BNP
 

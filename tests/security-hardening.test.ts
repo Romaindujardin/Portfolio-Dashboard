@@ -353,7 +353,6 @@ describe("coffre de secrets", () => {
     await ensureTestSession(userB);
 
     const customerId = `bourso-customer-${suffix}`;
-    const password = `bourso-password-${suffix}`;
     const savedCustomer = await apiAs(
       userA,
       "/portfolio/secrets/boursoCustomerId",
@@ -363,9 +362,10 @@ describe("coffre de secrets", () => {
     const savedPassword = await apiAs(
       userA,
       "/portfolio/secrets/boursoPassword",
-      jsonInit("PUT", { value: password }),
+      jsonInit("PUT", { value: "must-not-be-stored" }),
     );
-    expect(savedPassword.status).toBe(200);
+    expect(savedPassword.status).toBe(400);
+    expect((await savedPassword.json()).error).toMatch(/inconnue/i);
 
     const statusA = await apiAs(userA, "/portfolio/sidecar/bourso/status");
     const bodyA = (await statusA.json()) as Record<string, unknown>;
@@ -382,7 +382,19 @@ describe("coffre de secrets", () => {
       secrets: Record<string, { configured: boolean }>;
     };
     expect(secretsBody.secrets.boursoCustomerId.configured).toBe(false);
-    expect(secretsBody.secrets.boursoPassword.configured).toBe(false);
+    expect(secretsBody.secrets).not.toHaveProperty("boursoPassword");
+
+    const db = openTestDb();
+    try {
+      const row = db
+        .prepare(
+          "SELECT 1 FROM user_secrets WHERE user_id = ? AND key_name = 'boursoPassword'",
+        )
+        .get(userA);
+      expect(row).toBeUndefined();
+    } finally {
+      db.close();
+    }
   });
 
   it("migre les identifiants Binance historiques et ne les expose jamais", async () => {

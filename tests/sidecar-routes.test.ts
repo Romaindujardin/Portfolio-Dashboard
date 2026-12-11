@@ -10,6 +10,34 @@ describe("Sidecar BNP/Fortuneo routes", () => {
       "/portfolio/sidecar/fortuneo/status",
     );
     expect(fortuneo.status).toBe(401);
+    const bourso = await apiWithoutSession(
+      "/portfolio/sidecar/bourso/status",
+    );
+    expect(bourso.status).toBe(401);
+  });
+
+  it("expose un statut Bourso sans identifiant ni mot de passe", async () => {
+    const { status, body } = await apiJson<Record<string, unknown>>(
+      "/portfolio/sidecar/bourso/status",
+    );
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      passwordRequired: true,
+      customerIdSaved: false,
+    });
+    expect(body).not.toHaveProperty("customerId");
+    expect(body).not.toHaveProperty("password");
+    expect(JSON.stringify(body)).not.toContain("boursoPassword");
+  });
+
+  it("refuse une synchronisation Bourso sans mot de passe", async () => {
+    const res = await postJson("/portfolio/sidecar/bourso/sync", {
+      user_id: `BoursoRoute_${Date.now()}`,
+      customerId: "12345678",
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code?: string };
+    expect(body.code).toBe("PASSWORD_REQUIRED");
   });
 
   it("expose un statut BNP sans identifiant ni code secret", async () => {

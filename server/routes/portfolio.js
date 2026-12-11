@@ -1139,11 +1139,10 @@ export function createPortfolioRouter({
         });
       }
       if (account.provider === "bourso-sidecar" || account.provider === "bourso") {
-        const result = await syncBoursoSidecar({ repository, userId });
-        return res.json({
-          result: publicSyncResult(result),
-          account: publicAccount(repository.getAccount(account.id, userId)),
-        });
+        throw new ConnectorError(
+          "La synchronisation BoursoBank exige le mot de passe à chaque exécution. Utilisez la connexion Sidecar BoursoBank pour le saisir.",
+          { status: 428, code: "SIDECAR_CREDENTIALS_REQUIRED" },
+        );
       }
       if (account.provider === "crypto" || account.type === "CRYPTO") {
         try {
@@ -1669,7 +1668,11 @@ export function createPortfolioRouter({
       const userId = bodyUserId(req);
       const customerId = asOptionalString(req.body?.customerId || req.body?.customer_id);
       const password = asOptionalString(req.body?.password);
-      const saveCredentials = toBool(req.body?.saveCredentials ?? req.body?.save_credentials, true);
+      const saveCustomerId = toBool(
+        req.body?.saveCustomerId ??
+          req.body?.save_customer_id,
+        true,
+      );
       const pages = asOptionalInteger(req.body?.pages, 10);
       const connectionId = asOptionalString(req.body?.connectionId || req.body?.connection_id);
 
@@ -1680,7 +1683,7 @@ export function createPortfolioRouter({
         customerId,
         password,
         pages,
-        saveCredentials,
+        saveCustomerId,
       });
 
       res.json(publicSyncResult(result));
@@ -1691,6 +1694,14 @@ export function createPortfolioRouter({
     "/sidecar/bourso/sync",
     asyncHandler(async (req, res) => {
       const userId = bodyUserId(req);
+      const customerId = asOptionalString(
+        req.body?.customerId || req.body?.customer_id,
+      );
+      const password = asOptionalString(req.body?.password);
+      const saveCustomerId = toBool(
+        req.body?.saveCustomerId ?? req.body?.save_customer_id,
+        true,
+      );
       const pages = asOptionalInteger(req.body?.pages, 10);
       const connectionId = asOptionalString(req.body?.connectionId || req.body?.connection_id);
 
@@ -1698,6 +1709,9 @@ export function createPortfolioRouter({
         repository,
         userId,
         connectionId,
+        customerId,
+        password,
+        saveCustomerId,
         pages,
       });
 

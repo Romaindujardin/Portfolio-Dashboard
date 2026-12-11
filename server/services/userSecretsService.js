@@ -18,12 +18,15 @@ export const SECRET_KEYS = Object.freeze({
   coinGeckoApiKey: "CoinGecko",
   openSeaApiKey: "OpenSea",
   boursoCustomerId: "BoursoBank (identifiant client)",
-  boursoPassword: "BoursoBank (mot de passe)",
   bnpCustomerId: "BNP Paribas (numéro client)",
   fortuneoLogin: "Fortuneo (identifiant)",
 });
 
 export const SECRET_KEY_NAMES = Object.keys(SECRET_KEYS);
+
+// Clés obsolètes qui ne doivent plus jamais être écrites dans le coffre. Elles
+// restent listées ici pour être supprimées des réglages et purgées au démarrage.
+export const PURGED_SECRET_KEYS = Object.freeze(["boursoPassword"]);
 
 // Ancien nom utilisé dans les paramètres pour l'identifiant client BoursoBank.
 // Il est migré vers boursoCustomerId puis supprimé des paramètres.
@@ -102,6 +105,19 @@ export const deleteUserSecret = (db, userId, keyName) => {
   return result.changes > 0;
 };
 
+/**
+ * Supprime une clé du coffre sans passer par l'allowlist. Réservé à la purge
+ * des secrets obsolètes, qui ne doivent plus pouvoir être écrits.
+ */
+export const deleteUserSecretRaw = (db, userId, keyName) => {
+  if (!userId || !keyName) return false;
+  ensureTable(db);
+  const result = db
+    .prepare("DELETE FROM user_secrets WHERE user_id = ? AND key_name = ?")
+    .run(userId, keyName);
+  return result.changes > 0;
+};
+
 export const deleteUserSecrets = (db, userId) => {
   if (!userId) return;
   ensureTable(db);
@@ -149,6 +165,9 @@ export const sanitizeUserSettings = (settings) => {
   if (!settings || typeof settings !== "object") return settings;
   const sanitized = { ...settings };
   for (const keyName of SECRET_KEY_NAMES) {
+    delete sanitized[keyName];
+  }
+  for (const keyName of PURGED_SECRET_KEYS) {
     delete sanitized[keyName];
   }
   for (const alias of Object.keys(LEGACY_SECRET_ALIASES)) {

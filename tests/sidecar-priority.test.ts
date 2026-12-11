@@ -107,11 +107,12 @@ describe("Sidecar priority", () => {
     expect(repository.getAccount(account.id, USER).isArchived).toBe(true);
   });
 
-  it("syncAll signale les sidecars BNP/Fortuneo sans exécuter Enable Banking", async () => {
+  it("syncAll signale les sidecars BNP/Fortuneo/Bourso sans exécuter Enable Banking", async () => {
     createEb("BNP Paribas", "BNP Paribas");
     createEb("Fortuneo", "Fortuneo");
     createSidecar(PROVIDERS.BNP_SIDECAR, "BNP Paribas");
     createSidecar(PROVIDERS.FORTUNEO_SIDECAR, "Fortuneo");
+    const bourso = createSidecar(PROVIDERS.BOURSO_SIDECAR, "BoursoBank");
 
     const connector = {
       getSession: vi.fn(async () => {
@@ -124,13 +125,18 @@ describe("Sidecar priority", () => {
     const results = await service.syncAll(USER, { force: true });
 
     expect(connector.getSession).not.toHaveBeenCalled();
-    expect(results).toHaveLength(2);
+    expect(results).toHaveLength(3);
     expect(results.every((entry) => entry.status === "CREDENTIALS_REQUIRED")).toBe(
       true,
     );
     expect(results.every((entry) => entry.code === "SIDECAR_CREDENTIALS_REQUIRED")).toBe(
       true,
     );
+
+    await expect(service.syncConnection(bourso.id, USER)).rejects.toMatchObject({
+      status: 428,
+      code: "SIDECAR_CREDENTIALS_REQUIRED",
+    });
   });
 
   it("refuse la synchronisation Enable Banking d'une banque remplacée", async () => {

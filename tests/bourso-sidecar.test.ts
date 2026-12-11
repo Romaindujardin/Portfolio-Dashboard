@@ -10,10 +10,11 @@ import {
   parseAccountsFromOutput,
   parseCsvText,
   extractCsvFromOutput,
-  saveBoursoCredentials,
-  getBoursoSavedCredentials,
+  saveBoursoCustomerId,
+  getBoursoSavedCustomerId,
   deleteBoursoCredentials,
   getBoursoStatus,
+  purgeBoursoPasswordSecrets,
   migrateLegacyBoursoCredentials,
   sanitizeBoursoConnectorMetadata,
   extractJsonFromOutput,
@@ -21,6 +22,27 @@ import {
   BOURSO_PROVIDER,
 } from "../server/services/boursoSidecarService.js";
 import { encryptJson } from "../server/lib/secrets.js";
+import {
+  getUserSecret,
+  migrateUserSettingsSecrets,
+  setUserSecret,
+} from "../server/services/userSecretsService.js";
+
+const hasStoredBoursoPassword = (database: any, userId: string) => {
+  const table = database
+    .prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_secrets'",
+    )
+    .get();
+  if (!table) return false;
+  return Boolean(
+    database
+      .prepare(
+        "SELECT 1 FROM user_secrets WHERE user_id = ? AND key_name = 'boursoPassword'",
+      )
+      .get(userId),
+  );
+};
 import {
   convertBoursoSymbolToYahoo,
   MarketDataService,
@@ -153,34 +175,70 @@ date,date_op,label,amount,currency
     expect(parsed.rows[0].label).toBe("Restaurant");
   });
 
-  it("sauvegarde, relit et supprime les identifiants chiffrés BoursoBank par profil", () => {
-    saveBoursoCredentials(repo, "Romain", {
-      customerId: "user_bourso_123",
-      password: "SuperSecretPassword!",
-    });
+  it("sauvegarde, relit et supprime l'identifiant BoursoBank sans mot de passe", () => {
+    saveBoursoCustomerId(repo, "Romain", "user_bourso_123");
 
     const status = getBoursoStatus(repo, "Romain");
     expect(status.configured).toBe(true);
+    expect(status.customerIdSaved).toBe(true);
+    expect(status.passwordRequired).toBe(true);
     expect(status).not.toHaveProperty("customerId");
+    expect(status).not.toHaveProperty("password");
 
-    const creds = getBoursoSavedCredentials(repo, "Romain");
-    expect(creds).toEqual({
-      customerId: "user_bourso_123",
-      password: "SuperSecretPassword!",
-    });
+    expect(getBoursoSavedCustomerId(repo, "Romain")).toBe("user_bourso_123");
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(false);
 
-    // Les identifiants d'un profil ne sont jamais visibles par l'autre.
-    expect(getBoursoSavedCredentials(repo, "Sophie")).toBe(null);
+    // L'identifiant d'un profil n'est jamais visible par l'autre.
+    expect(getBoursoSavedCustomerId(repo, "Sophie")).toBe(null);
     expect(getBoursoStatus(repo, "Sophie").configured).toBe(false);
 
     deleteBoursoCredentials(repo, "Romain");
     const postStatus = getBoursoStatus(repo, "Romain");
     expect(postStatus.configured).toBe(false);
-    expect(postStatus).not.toHaveProperty("customerId");
-    expect(getBoursoSavedCredentials(repo, "Romain")).toBe(null);
+    expect(postStatus.customerIdSaved).toBe(false);
+    expect(getBoursoSavedCustomerId(repo, "Romain")).toBe(null);
   });
 
-  it("migre les identifiants BoursoBank globaux vers le propriétaire unique", () => {
+  it("exige le mot de passe à chaque synchronisation sans le stocker", async () => {
+    saveBoursoCustomerId(repo, "Romain", "user_bourso_123");
+
+    await expect(
+      syncBoursoSidecar({ repository: repo, userId: "Romain" }),
+    ).rejects.toThrow(/mot de passe/i);
+
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(false);
+  });
+
+  it("purge un mot de passe BoursoBank hérité du coffre", () => {
+    setUserSecret(db, "Romain", "boursoCustomerId", "user_bourso_123");
+    db.prepare(
+      "INSERT INTO user_secrets (user_id, key_name, encrypted_json, updated_at) VALUES (?, ?, ?, ?)",
+    ).run(
+      "Romain",
+      "boursoPassword",
+      encryptJson({ value: "AncienMotDePasse!" }),
+      new Date().toISOString(),
+    );
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(true);
+
+    expect(purgeBoursoPasswordSecrets(db)).toBe(1);
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(false);
+    expect(getUserSecret(db, "Romain", "boursoCustomerId")).toBe(
+      "user_bourso_123",
+    );
+  });
+
+  it("ne migre jamais un mot de passe BoursoBank depuis les paramètres", () => {
+    const sanitized = migrateUserSettingsSecrets(db, "Romain", {
+      theme: "dark",
+      boursoPassword: "legacy",
+    });
+
+    expect(sanitized).toEqual({ theme: "dark" });
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(false);
+  });
+
+  it("migre l'identifiant BoursoBank global vers le propriétaire unique", () => {
     repo.createConnector("Romain", {
       provider: BOURSO_PROVIDER,
       label: "BoursoBank (Sidecar)",
@@ -197,12 +255,34 @@ date,date_op,label,amount,currency
     );
 
     expect(migrateLegacyBoursoCredentials(db)).toBe(1);
-    expect(getBoursoSavedCredentials(repo, "Romain")).toEqual({
-      customerId: "legacy_customer",
-      password: "legacy_password",
-    });
-    expect(getBoursoSavedCredentials(repo, "Sophie")).toBe(null);
+    expect(getBoursoSavedCustomerId(repo, "Romain")).toBe("legacy_customer");
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(false);
+    expect(getBoursoSavedCustomerId(repo, "Sophie")).toBe(null);
     expect(repo.getEncryptedIntegration(BOURSO_PROVIDER)).toBeUndefined();
+  });
+
+  it("supprime la ligne globale si le propriétaire est ambigu", () => {
+    for (const user of ["Romain", "Sophie"]) {
+      repo.createConnector(user, {
+        provider: BOURSO_PROVIDER,
+        label: "BoursoBank (Sidecar)",
+        status: "active",
+        aspspName: "BoursoBank",
+        aspspCountry: "FR",
+      });
+    }
+    repo.saveEncryptedIntegration(
+      BOURSO_PROVIDER,
+      encryptJson({
+        customerId: "legacy_customer",
+        password: "legacy_password",
+      }),
+    );
+
+    expect(migrateLegacyBoursoCredentials(db)).toBe(0);
+    expect(repo.getEncryptedIntegration(BOURSO_PROVIDER)).toBeUndefined();
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(false);
+    expect(hasStoredBoursoPassword(db, "Sophie")).toBe(false);
   });
 
   it("retire les identifiants en clair des métadonnées de connexion", () => {
@@ -224,10 +304,8 @@ date,date_op,label,amount,currency
     expect(updated.metadata).not.toHaveProperty("customerId");
     expect(updated.metadata).not.toHaveProperty("password");
     expect(updated.metadata.type).toBe("sidecar");
-    expect(getBoursoSavedCredentials(repo, "Romain")).toEqual({
-      customerId: "metadata_customer",
-      password: "metadata_password",
-    });
+    expect(getBoursoSavedCustomerId(repo, "Romain")).toBe("metadata_customer");
+    expect(hasStoredBoursoPassword(db, "Romain")).toBe(false);
     expect(sanitizeBoursoConnectorMetadata(db)).toBe(0);
   });
 
@@ -416,6 +494,9 @@ Account {
     kind: Trading,
 }
 \`);
+  if (process.env.BOURSO_FAKE_PEE === "1") {
+    console.log(['Account {', '    id: "acc_pee"', '    name: "PEE"', '    balance: 9913.66', '    bank_name: "Natixis Interépargne"', '    kind: Trading', '}'].join(String.fromCharCode(10)));
+  }
   process.exit(0);
 }
 
@@ -499,6 +580,7 @@ process.exit(2);
     afterEach(() => {
       delete process.env.BOURSO_CLI_PATH;
       delete process.env.BOURSO_FAKE_SUMMARY_MODE;
+      delete process.env.BOURSO_FAKE_PEE;
       fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
@@ -508,6 +590,20 @@ process.exit(2);
         cash: 120.75,
         positions: [],
       });
+    });
+
+    it("réutilise l'identifiant mémorisé avec un mot de passe fourni", async () => {
+      saveBoursoCustomerId(repo, USER, "customer");
+
+      const result = await syncBoursoSidecar({
+        repository: repo,
+        userId: USER,
+        password: "password",
+        pages: 1,
+      });
+
+      expect(result.errors).toEqual([]);
+      expect(hasStoredBoursoPassword(db, USER)).toBe(false);
     });
 
     it("importe le cash réel et supprime les positions vendues", async () => {
@@ -557,7 +653,27 @@ process.exit(2);
       expect(run.status).toBe("partial");
     });
 
-    it("conserve le cash et signale une erreur si le résumé échoue", async () => {
+    it("utilise le solde seul pour un compte de trading non Bourso", async () => {
+      process.env.BOURSO_FAKE_PEE = "1";
+
+      const result = await sync();
+
+      expect(result.errors).toEqual([]);
+      const pee = repo
+        .listAccounts(USER)
+        .find((account: any) => account.name === "PEE");
+      expect(pee.balance).toBe(9913.66);
+      expect(pee.cashBalance).toBeNull();
+      expect(pee.type).toBe("SECURITIES");
+      expect(repo.listHoldings(pee.id, USER)).toHaveLength(0);
+
+      const run = db
+        .prepare("SELECT status FROM sync_runs ORDER BY rowid DESC LIMIT 1")
+        .get();
+      expect(run.status).toBe("success");
+    });
+
+    it("efface un cash obsolète et signale une erreur si le résumé échoue", async () => {
       await sync();
 
       process.env.BOURSO_FAKE_SUMMARY_MODE = "error";
@@ -566,14 +682,18 @@ process.exit(2);
       expect(result.errors).toHaveLength(1);
       expect(result.errors[0]).toMatchObject({
         accountId: "acc_pea",
-        step: "positions",
+        step: "summary",
       });
 
       const pea = repo
         .listAccounts(USER)
         .find((account: any) => account.type === "PEA");
-      expect(pea.cashBalance).toBe(120.75);
+      expect(pea.balance).toBe(15000);
+      expect(pea.cashBalance).toBeNull();
       expect(repo.listHoldings(pea.id, USER)).toHaveLength(1);
+
+      const overview = repo.getOverview(USER);
+      expect(overview.byType.PEA).toBe(15000);
 
       const run = db
         .prepare("SELECT status FROM sync_runs ORDER BY rowid DESC LIMIT 1")

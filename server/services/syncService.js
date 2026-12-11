@@ -14,7 +14,6 @@ import {
   selectNewTransactions,
 } from "./transactions.js";
 import { todayIso } from "../lib/validate.js";
-import { syncBoursoSidecar } from "./boursoSidecarService.js";
 import {
   detectBankKey,
   filterSyncableConnections,
@@ -193,17 +192,14 @@ export class SyncService {
     }
 
     if (isSidecarProvider(connection.provider)) {
-      if (connection.provider === PROVIDERS.BOURSO_SIDECAR) {
-        return syncBoursoSidecar({
-          repository: this.repository,
-          userId,
-          connectionId: connection.id,
-        });
-      }
-      throw new ConnectorError(
+      const sidecarBank =
         connection.provider === PROVIDERS.BNP_SIDECAR
-          ? "La synchronisation BNP exige le code secret à chaque exécution. Utilisez la connexion Sidecar BNP pour saisir vos identifiants."
-          : "La synchronisation Fortuneo exige le mot de passe à chaque exécution. Utilisez la connexion Sidecar Fortuneo pour saisir vos identifiants.",
+          ? "BNP"
+          : connection.provider === PROVIDERS.FORTUNEO_SIDECAR
+          ? "Fortuneo"
+          : "BoursoBank";
+      throw new ConnectorError(
+        `La synchronisation ${sidecarBank} exige votre code secret à chaque exécution. Utilisez la connexion Sidecar pour le saisir.`,
         { status: 428, code: "SIDECAR_CREDENTIALS_REQUIRED" },
       );
     }
@@ -398,28 +394,7 @@ export class SyncService {
     const results = [];
     for (const connection of connections) {
       if (isSidecarProvider(connection.provider)) {
-        if (connection.provider === PROVIDERS.BOURSO_SIDECAR) {
-          try {
-            const result = await this.syncConnection(connection.id, userId, {
-              force,
-            });
-            results.push({
-              connectionId: connection.id,
-              label: connection.label,
-              ...result,
-            });
-          } catch (error) {
-            results.push({
-              connectionId: connection.id,
-              label: connection.label,
-              status: "ERROR",
-              error: error.message,
-              code: error.code || "SYNC_ERROR",
-            });
-          }
-          continue;
-        }
-        // BNP et Fortuneo exigent un code secret à chaque exécution : la
+        // Les trois sidecars exigent un code secret à chaque exécution : la
         // synchronisation automatique ne peut pas les lancer sans lui.
         results.push({
           connectionId: connection.id,

@@ -186,7 +186,7 @@ FORTUNEO_OTP_TIMEOUT_SECONDS=180
 FORTUNEO_TIMEOUT_MS=300000
 ```
 
-Le CLI BoursoBank doit exposer la commande `summary` (fork 0.5.3 ou plus) : elle fournit le cash réel et les positions dans le même appel. Avec une version plus ancienne, les comptes-titres restent en statut `partial` et leur cash n'est pas mis à jour.
+Le CLI BoursoBank doit exposer la commande `summary` (fork 0.5.3 ou plus) : elle fournit le cash réel et les positions dans le même appel. Avec une version plus ancienne, les comptes-titres restent en statut `partial` ; leur cash est effacé et le solde du compte sert de valeur de repli.
 
 Avec Docker, montez les binaires et leurs dépendances dans le conteneur, ou
 lancez l'application directement avec `npm start` sur l'hôte. Le sidecar est
@@ -291,10 +291,10 @@ Chaque profil « Romain / Sophie » possède désormais son propre mot de passe
 SameSite=Lax, valable 7 jours, et refuse toute route `/api` protégée sans
 session ou avec un `user_id` différent du profil authentifié (les routes de
 santé, de connexion et le callback OAuth restent publics). Les clés API et les
-identifiants BoursoBank, le numéro client BNP et l'identifiant Fortuneo sont
-chiffrés côté serveur, rattachés au profil, ne sont plus stockés dans le
-navigateur et ne sont jamais renvoyés en clair par l'API. Les mots de passe et
-codes secrets BNP/Fortuneo ne sont jamais persistés.
+identifiant client BoursoBank, le numéro client BNP et l'identifiant Fortuneo
+sont chiffrés côté serveur, rattachés au profil, ne sont plus stockés dans le
+navigateur et ne sont jamais renvoyés en clair par l'API. Le mot de passe
+BoursoBank et les codes secrets BNP/Fortuneo ne sont jamais persistés.
 
 La protection HTTP Basic reste utile en défense en profondeur, mais elle ne
 remplace pas les mots de passe des profils. Pour un accès public, utiliser un

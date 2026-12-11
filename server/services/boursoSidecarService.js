@@ -13,6 +13,7 @@ import { PROVIDERS } from "../connectors/types.js";
 import { convertBoursoSymbolToYahoo } from "./marketData.js";
 import {
   deleteUserSecret,
+  deleteUserSecretRaw,
   getUserSecret,
   setUserSecret,
 } from "./userSecretsService.js";
@@ -20,6 +21,13 @@ import {
 export const BOURSO_PROVIDER = PROVIDERS.BOURSO_SIDECAR || "bourso-sidecar";
 const BOURSO_CUSTOMER_ID_KEY = "boursoCustomerId";
 const BOURSO_PASSWORD_KEY = "boursoPassword";
+
+const boursoError = (message, { status = 400, code = "BOURSO_ERROR" } = {}) => {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  return error;
+};
 
 export const resolveBoursoCliPath = () => {
   const candidates = [
@@ -339,29 +347,16 @@ export const extractJsonFromOutput = (stdout) => {
   throw new Error("JSON introuvable dans la sortie bourso-cli.");
 };
 
-export const getBoursoSavedCredentials = (repository, userId) => {
+export const getBoursoSavedCustomerId = (repository, userId) => {
   if (!userId) return null;
-  const customerId = getUserSecret(
-    repository.db,
-    userId,
-    BOURSO_CUSTOMER_ID_KEY,
-  );
-  const password = getUserSecret(repository.db, userId, BOURSO_PASSWORD_KEY);
-  if (!customerId || !password) return null;
-  return { customerId, password };
+  return getUserSecret(repository.db, userId, BOURSO_CUSTOMER_ID_KEY);
 };
 
-export const saveBoursoCredentials = (
-  repository,
-  userId,
-  { customerId, password },
-) => {
+export const saveBoursoCustomerId = (repository, userId, customerId) => {
   if (!userId) throw new Error("Profil requis pour les identifiants BoursoBank");
-  if (!customerId || !password) {
-    throw new Error("Identifiant client et mot de passe requis");
-  }
-  setUserSecret(repository.db, userId, BOURSO_CUSTOMER_ID_KEY, customerId);
-  setUserSecret(repository.db, userId, BOURSO_PASSWORD_KEY, password);
+  const clean = String(customerId || "").trim();
+  if (!clean) throw new Error("Identifiant client BoursoBank requis");
+  setUserSecret(repository.db, userId, BOURSO_CUSTOMER_ID_KEY, clean);
 };
 
 export const deleteBoursoCredentials = (repository, userId) => {
@@ -371,7 +366,8 @@ export const deleteBoursoCredentials = (repository, userId) => {
     userId,
     BOURSO_CUSTOMER_ID_KEY,
   );
-  const passwordDeleted = deleteUserSecret(
+  // Supprime aussi un éventuel mot de passe hérité des anciennes versions.
+  const passwordDeleted = deleteUserSecretRaw(
     repository.db,
     userId,
     BOURSO_PASSWORD_KEY,
@@ -379,20 +375,49 @@ export const deleteBoursoCredentials = (repository, userId) => {
   return customerIdDeleted || passwordDeleted;
 };
 
+/**
+ * Supprime les mots de passe BoursoBank des anciennes versions. Le mot de
+ * passe n'est plus jamais stocké : il est demandé à chaque synchronisation.
+ */
+export const purgeBoursoPasswordSecrets = (db) => {
+  let purged = 0;
+  try {
+    const table = db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_secrets'",
+      )
+      .get();
+    if (!table) return 0;
+    const result = db
+      .prepare("DELETE FROM user_secrets WHERE key_name = ?")
+      .run(BOURSO_PASSWORD_KEY);
+    purged = result.changes;
+  } catch (error) {
+    console.warn(
+      `⚠️ Purge des mots de passe BoursoBank impossible: ${error.message}`,
+    );
+  }
+  return purged;
+};
+
 export const getBoursoStatus = (repository, userId) => {
   const available = isBoursoCliAvailable();
-  const creds = getBoursoSavedCredentials(repository, userId);
+  const customerId = getBoursoSavedCustomerId(repository, userId);
   return {
     available,
-    configured: Boolean(creds?.customerId && creds?.password),
+    configured: Boolean(customerId),
+    customerIdSaved: Boolean(customerId),
+    passwordRequired: true,
   };
 };
 
 /**
- * Migre les identifiants BoursoBank historiquement stockés dans
+ * Migre l'identifiant client BoursoBank historiquement stocké dans
  * integration_settings (global) vers le coffre du profil propriétaire.
- * La migration n'est faite que si un seul profil possède une connexion
- * BoursoBank, pour ne jamais attribuer un mot de passe au mauvais profil.
+ * Le mot de passe éventuel n'est jamais recopié : il est supprimé avec la
+ * ligne historique. La migration n'est faite que si un seul profil possède
+ * une connexion BoursoBank, pour ne jamais attribuer l'identifiant au mauvais
+ * profil.
  */
 export const migrateLegacyBoursoCredentials = (db) => {
   try {
@@ -410,13 +435,22 @@ export const migrateLegacyBoursoCredentials = (db) => {
       console.warn(
         `⚠️ Identifiants BoursoBank historiques illisibles: ${error.message}`,
       );
+      // Le mot de passe historique est supprimé même s'il est illisible.
+      db.prepare("DELETE FROM integration_settings WHERE provider = ?").run(
+        BOURSO_PROVIDER,
+      );
       return 0;
     }
     const customerId =
       typeof legacy?.customerId === "string" ? legacy.customerId.trim() : "";
-    const password =
-      typeof legacy?.password === "string" ? legacy.password.trim() : "";
-    if (!customerId || !password) return 0;
+    if (!customerId) {
+      // La ligne ne contient pas d'identifiant exploitable : on la supprime
+      // pour ne pas conserver un éventuel mot de passe hérité.
+      db.prepare("DELETE FROM integration_settings WHERE provider = ?").run(
+        BOURSO_PROVIDER,
+      );
+      return 0;
+    }
 
     const owners = db
       .prepare(
@@ -427,7 +461,10 @@ export const migrateLegacyBoursoCredentials = (db) => {
       .filter(Boolean);
     if (owners.length !== 1) {
       console.warn(
-        "⚠️ Identifiants BoursoBank historiques non migrés : propriétaire ambigu.",
+        "⚠️ Identifiant BoursoBank historique non migré : propriétaire ambigu. La ligne est supprimée pour ne pas conserver le mot de passe.",
+      );
+      db.prepare("DELETE FROM integration_settings WHERE provider = ?").run(
+        BOURSO_PROVIDER,
       );
       return 0;
     }
@@ -435,9 +472,6 @@ export const migrateLegacyBoursoCredentials = (db) => {
     const userId = owners[0];
     if (!getUserSecret(db, userId, BOURSO_CUSTOMER_ID_KEY)) {
       setUserSecret(db, userId, BOURSO_CUSTOMER_ID_KEY, customerId);
-    }
-    if (!getUserSecret(db, userId, BOURSO_PASSWORD_KEY)) {
-      setUserSecret(db, userId, BOURSO_PASSWORD_KEY, password);
     }
     db.prepare("DELETE FROM integration_settings WHERE provider = ?").run(
       BOURSO_PROVIDER,
@@ -452,8 +486,9 @@ export const migrateLegacyBoursoCredentials = (db) => {
 };
 
 /**
- * Retire les identifiants en clair des métadonnées de connexions BoursoBank.
- * Les valeurs encore présentes sont d'abord migrées vers le coffre du profil.
+ * Retire l'identifiant et le mot de passe en clair des métadonnées de
+ * connexions BoursoBank. L'identifiant encore présent est migré vers le
+ * coffre du profil ; le mot de passe est supprimé, jamais recopié.
  */
 export const sanitizeBoursoConnectorMetadata = (db) => {
   let sanitized = 0;
@@ -486,8 +521,6 @@ export const sanitizeBoursoConnectorMetadata = (db) => {
         typeof metadata.customerId === "string"
           ? metadata.customerId.trim()
           : "";
-      const password =
-        typeof metadata.password === "string" ? metadata.password.trim() : "";
 
       if (row.user_id) {
         try {
@@ -496,9 +529,6 @@ export const sanitizeBoursoConnectorMetadata = (db) => {
             !getUserSecret(db, row.user_id, BOURSO_CUSTOMER_ID_KEY)
           ) {
             setUserSecret(db, row.user_id, BOURSO_CUSTOMER_ID_KEY, customerId);
-          }
-          if (password && !getUserSecret(db, row.user_id, BOURSO_PASSWORD_KEY)) {
-            setUserSecret(db, row.user_id, BOURSO_PASSWORD_KEY, password);
           }
         } catch (error) {
           console.warn(
@@ -536,29 +566,37 @@ export const syncBoursoSidecar = async ({
   password: directPassword = null,
   pages = 10,
   connectionId = null,
-  saveCredentials = false,
+  saveCustomerId = true,
 }) => {
-  if (!userId) throw new Error("user_id requis pour la synchronisation");
-
-  let customerId = directCustomerId;
-  let password = directPassword;
-
-  if (!customerId || !password) {
-    const creds = getBoursoSavedCredentials(repository, userId);
-    if (creds?.customerId && creds?.password) {
-      customerId = creds.customerId;
-      password = creds.password;
-    }
+  if (!userId) {
+    throw boursoError("user_id requis pour la synchronisation", {
+      status: 400,
+      code: "USER_REQUIRED",
+    });
   }
 
-  if (!customerId || !password) {
-    throw new Error(
-      "Identifiant client et mot de passe BoursoBank requis (non configurés ou non fournis).",
+  let customerId = String(directCustomerId || "").trim();
+  const password = directPassword;
+
+  if (!customerId) {
+    customerId = getBoursoSavedCustomerId(repository, userId) || "";
+  }
+
+  if (!customerId) {
+    throw boursoError("Identifiant client BoursoBank requis.", {
+      status: 400,
+      code: "CUSTOMER_ID_REQUIRED",
+    });
+  }
+  if (!password) {
+    throw boursoError(
+      "Mot de passe BoursoBank requis à chaque synchronisation (il n'est jamais enregistré).",
+      { status: 400, code: "PASSWORD_REQUIRED" },
     );
   }
 
-  if (saveCredentials && directPassword) {
-    saveBoursoCredentials(repository, userId, { customerId, password });
+  if (saveCustomerId && directCustomerId) {
+    saveBoursoCustomerId(repository, userId, customerId);
   }
 
   // Trouver ou créer la connexion dans la table `connections`
@@ -664,12 +702,17 @@ export const syncBoursoSidecar = async ({
         }
 
         const isTrading = kind === "trading";
+        const bankName = String(rawAcc.bankName || "").trim();
+        // Les comptes de trading externes (ex. PEE Natixis) ne sont pas gérés
+        // par le résumé Bourso : leur solde de la liste des comptes suffit.
+        const hasBoursoSummary =
+          isTrading && (!bankName || /bourso/i.test(bankName));
         let snapshot = null;
         let snapshotError = null;
 
-        // Le cash d'un compte-titres est fourni par Bourso dans le résumé de
+        // Le cash d'un compte-titres Bourso est fourni par le résumé de
         // trading. On ne le recalcule jamais à partir du solde et des positions.
-        if (isTrading) {
+        if (hasBoursoSummary) {
           try {
             const { stdout: summaryStdout } = await runBoursoCli({
               args: ["summary", "--account", rawAcc.id],
@@ -697,6 +740,8 @@ export const syncBoursoSidecar = async ({
 
         // Le solde et le cash doivent venir du même appel : un mouvement entre
         // les deux commandes rendrait la poche de liquidités incohérente.
+        // Si le résumé échoue, le cash précédent est effacé : le solde du
+        // compte (qui inclut les positions) sert de valeur de repli.
         const summaryBalance = Number(snapshot?.balance);
         const accountBalance = Number.isFinite(summaryBalance)
           ? round2(summaryBalance)
@@ -710,7 +755,7 @@ export const syncBoursoSidecar = async ({
           type: accountType,
           currency: "EUR",
           balance: accountBalance,
-          ...(snapshot ? { cashBalance: round2(Number(snapshot.cash)) } : {}),
+          cashBalance: snapshot ? round2(Number(snapshot.cash)) : null,
           lastSyncAt: nowIso(),
           metadata: {
             boursoId: rawAcc.id,
@@ -721,14 +766,14 @@ export const syncBoursoSidecar = async ({
 
         accountsSynced++;
 
-        // 2. Si compte de trading (PEA / CTO) : importer les positions et le cash
-        //    depuis le résumé Bourso. Une erreur de résumé ne modifie pas le cash.
-        if (isTrading) {
+        // 2. Si compte de trading Bourso (PEA / CTO) : importer les positions
+        //    depuis le résumé. Une erreur de résumé efface le cash précédent.
+        if (hasBoursoSummary) {
           if (snapshotError) {
             errors.push({
               accountId: rawAcc.id,
               name: rawAcc.name,
-              step: "positions",
+              step: "summary",
               error: snapshotError.message,
             });
           } else {

@@ -170,7 +170,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
   const [boursoForm, setBoursoForm] = useState({
     customerId: "",
     password: "",
-    saveCredentials: true,
+    saveCustomerId: true,
     pages: 10,
   });
   const [boursoBusy, setBoursoBusy] = useState(false);
@@ -386,13 +386,13 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
   const handleConnectBourso = async () => {
     const customerId = boursoForm.customerId.trim();
     const password = boursoForm.password;
-    if (!boursoStatus?.configured && (!customerId || !password)) {
-      setBoursoError("Identifiant client et mot de passe requis.");
+    if (!boursoStatus?.customerIdSaved && !customerId) {
+      setBoursoError("Identifiant client BoursoBank requis.");
       return;
     }
-    if (boursoStatus?.configured && Boolean(customerId) !== Boolean(password)) {
+    if (!password) {
       setBoursoError(
-        "Saisissez l'identifiant et le mot de passe, ou laissez les deux vides pour réutiliser les identifiants enregistrés.",
+        "Mot de passe BoursoBank requis à chaque synchronisation.",
       );
       return;
     }
@@ -402,7 +402,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
       const res = await connectBoursoSidecar(userId, {
         customerId,
         password,
-        saveCredentials: boursoForm.saveCredentials,
+        saveCustomerId: boursoForm.saveCustomerId,
         pages: Number(boursoForm.pages) || 10,
         connectionId: targetConnectionId || undefined,
       });
@@ -433,7 +433,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
   const handleForgetBoursoCredentials = async () => {
     if (
       !window.confirm(
-        "Supprimer les identifiants BoursoBank enregistrés pour ce profil ?",
+        "Supprimer l'identifiant client BoursoBank enregistré pour ce profil ?",
       )
     ) {
       return;
@@ -441,16 +441,16 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
     try {
       await deleteBoursoSidecarCredentials();
       setBoursoStatus((prev) =>
-        prev ? { ...prev, configured: false } : prev,
+        prev ? { ...prev, configured: false, customerIdSaved: false } : prev,
       );
       setBoursoForm((prev) => ({ ...prev, customerId: "", password: "" }));
-      notify("success", "Identifiants BoursoBank supprimés.");
+      notify("success", "Identifiant BoursoBank supprimé.");
     } catch (err) {
       notify(
         "error",
         err instanceof Error
           ? err.message
-          : "Impossible de supprimer les identifiants BoursoBank.",
+          : "Impossible de supprimer l'identifiant BoursoBank.",
       );
     }
   };
@@ -810,7 +810,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
       openFortuneoModal(connection.id);
       return;
     }
-    if (sidecarKind === "bourso" && connection.provider !== "bourso-sidecar") {
+    if (sidecarKind === "bourso") {
       setTargetConnectionId(connection.id);
       reloadBoursoStatus();
       setBoursoModalOpen(true);
@@ -834,7 +834,17 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
       }
     } catch (error) {
       await onReload();
-      notify("error", error instanceof Error ? error.message : "Synchronisation impossible.");
+      const status = (error as { status?: number })?.status;
+      if (connection.provider === "bourso-sidecar" && status === 428) {
+        setTargetConnectionId(connection.id);
+        reloadBoursoStatus();
+        setBoursoModalOpen(true);
+        setBoursoError(
+          "Saisissez le mot de passe BoursoBank pour synchroniser ce compte.",
+        );
+      } else {
+        notify("error", error instanceof Error ? error.message : "Synchronisation impossible.");
+      }
     } finally {
       setSyncingId(null);
     }
@@ -856,7 +866,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
         failed > 0 || credentialsRequired > 0 ? "error" : "success",
         `${ok} connexion(s) synchronisée(s)` +
           (credentialsRequired
-            ? `, ${credentialsRequired} sidecar(s) en attente de votre code secret (BNP/Fortuneo)`
+            ? `, ${credentialsRequired} sidecar(s) en attente de votre code secret (BNP/Fortuneo/Bourso)`
             : "") +
           (failed ? `, ${failed} à vérifier` : "") +
           ".",
@@ -1376,8 +1386,8 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
               onClick={handleConnectBourso}
               loading={boursoBusy}
               disabled={
-                !boursoStatus?.configured &&
-                (!boursoForm.customerId.trim() || !boursoForm.password)
+                !boursoForm.password ||
+                (!boursoStatus?.customerIdSaved && !boursoForm.customerId.trim())
               }
             >
               <Zap className="h-3.5 w-3.5" /> Synchroniser via Sidecar
@@ -1399,39 +1409,43 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
             </p>
           </div>
 
-          <Field label="Identifiant client BoursoBank" required>
+          <Field
+            label="Identifiant client BoursoBank"
+            hint={
+              boursoStatus?.customerIdSaved
+                ? "Identifiant déjà mémorisé. Laissez vide pour le réutiliser."
+                : undefined
+            }
+            required={!boursoStatus?.customerIdSaved}
+          >
             <Input
               value={boursoForm.customerId}
               onChange={(e) => setBoursoForm({ ...boursoForm, customerId: e.target.value })}
-              placeholder="Ex: 12345678"
+              placeholder={boursoStatus?.customerIdSaved ? "•••••••• (mémorisé)" : "Ex: 12345678"}
             />
           </Field>
 
           <Field
             label="Mot de passe"
-            hint={
-              boursoStatus?.configured
-                ? "Identifiants déjà mémorisés. Laissez vide pour réutiliser le mot de passe enregistré."
-                : "Votre mot de passe est utilisé dans un sandbox temporaire sans être conservé en clair."
-            }
-            required={!boursoStatus?.configured}
+            hint="Votre mot de passe est utilisé dans un sandbox temporaire. Il n'est jamais conservé."
+            required
           >
             <Input
               type="password"
               value={boursoForm.password}
               onChange={(e) => setBoursoForm({ ...boursoForm, password: e.target.value })}
-              placeholder={boursoStatus?.configured ? "•••••••• (laisser vide pour conserver)" : "Mot de passe BoursoBank"}
+              placeholder="Mot de passe BoursoBank"
             />
           </Field>
 
-          {boursoStatus?.configured && (
+          {boursoStatus?.customerIdSaved && (
             <button
               type="button"
               onClick={handleForgetBoursoCredentials}
               className="inline-flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 transition-colors"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Oublier les identifiants enregistrés
+              Oublier l'identifiant enregistré
             </button>
           )}
 
@@ -1452,13 +1466,13 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
               <label className="flex items-center gap-2 cursor-pointer text-xs text-[#d4d4d4]">
                 <input
                   type="checkbox"
-                  checked={boursoForm.saveCredentials}
+                  checked={boursoForm.saveCustomerId}
                   onChange={(e) =>
-                    setBoursoForm({ ...boursoForm, saveCredentials: e.target.checked })
+                    setBoursoForm({ ...boursoForm, saveCustomerId: e.target.checked })
                   }
                   className="rounded border-[rgba(255,255,255,0.2)] bg-[#141414] text-[#c8a55e] focus:ring-0"
                 />
-                Mémoriser de façon chiffrée
+                Mémoriser l'identifiant client
               </label>
             </div>
           </div>

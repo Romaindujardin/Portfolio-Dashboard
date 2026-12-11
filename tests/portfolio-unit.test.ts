@@ -97,8 +97,10 @@ describe("Chiffrement des secrets", () => {
     };
     expect(extractSecretsFromSettings(settings)).toEqual({
       boursoCustomerId: "vault-customer",
-      boursoPassword: "vault-password",
     });
+    expect(extractSecretsFromSettings({ boursoPassword: "ignored" })).toEqual(
+      {},
+    );
     expect(
       extractSecretsFromSettings({ boursoClientId: "legacy-only" }),
     ).toEqual({ boursoCustomerId: "legacy-only" });

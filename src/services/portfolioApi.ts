@@ -550,6 +550,8 @@ export interface SidecarSyncResult {
 export interface BoursoSidecarStatus {
   available: boolean;
   configured: boolean;
+  customerIdSaved: boolean;
+  passwordRequired: boolean;
 }
 
 export const getBoursoSidecarStatus = () =>
@@ -561,7 +563,7 @@ export const connectBoursoSidecar = (
     connectionId?: string;
     customerId?: string;
     password?: string;
-    saveCredentials?: boolean;
+    saveCustomerId?: boolean;
     pages?: number;
   },
 ) =>
@@ -578,7 +580,13 @@ export const connectBoursoSidecar = (
 
 export const syncBoursoSidecar = (
   userId: string,
-  payload?: { connectionId?: string; pages?: number },
+  payload?: {
+    connectionId?: string;
+    customerId?: string;
+    password?: string;
+    saveCustomerId?: boolean;
+    pages?: number;
+  },
 ) =>
   request<{
     status: string;
