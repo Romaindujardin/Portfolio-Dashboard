@@ -40,6 +40,33 @@ describe("Sidecar BNP/Fortuneo routes", () => {
     expect(body.code).toBe("PASSWORD_REQUIRED");
   });
 
+  it("limite les tentatives d'identifiants Bourso par profil", async () => {
+    const user = `BoursoRate_${Date.now()}`;
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const res = await postJson("/portfolio/sidecar/bourso/connect", {
+        user_id: user,
+        customerId: "12345678",
+      });
+      statuses.push(res.status);
+    }
+    expect(statuses.every((status) => status === 400)).toBe(true);
+
+    const limited = await postJson("/portfolio/sidecar/bourso/connect", {
+      user_id: user,
+      customerId: "12345678",
+    });
+    expect(limited.status).toBe(429);
+  });
+
+  it("renvoie 404 pour un job Bourso inconnu", async () => {
+    const { status, body } = await apiJson<{ code?: string }>(
+      "/portfolio/sidecar/bourso/jobs/job-inconnu",
+    );
+    expect(status).toBe(404);
+    expect(body.code).toBe("JOB_NOT_FOUND");
+  });
+
   it("expose un statut BNP sans identifiant ni code secret", async () => {
     const { status, body } = await apiJson<Record<string, unknown>>(
       "/portfolio/sidecar/bnp/status",

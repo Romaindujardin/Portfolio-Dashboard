@@ -70,9 +70,11 @@ import {
   syncAllCryptoAccounts,
 } from "../services/cryptoService.js";
 import {
+  cancelBoursoJob,
   deleteBoursoCredentials,
+  getBoursoJob,
   getBoursoStatus,
-  syncBoursoSidecar,
+  startBoursoSidecarSync,
 } from "../services/boursoSidecarService.js";
 import {
   cancelBnpJob,
@@ -1662,60 +1664,63 @@ export function createPortfolioRouter({
     }),
   );
 
+  const startBoursoJob = asyncHandler(async (req, res) => {
+    const userId = bodyUserId(req);
+    const job = startBoursoSidecarSync({
+      repository,
+      userId,
+      connectionId: asOptionalString(
+        req.body?.connectionId || req.body?.connection_id,
+      ),
+      customerId: asOptionalString(
+        req.body?.customerId || req.body?.customer_id,
+      ),
+      password: asOptionalString(req.body?.password),
+      saveCustomerId: toBool(
+        req.body?.saveCustomerId ?? req.body?.save_customer_id,
+        true,
+      ),
+      pages: asOptionalInteger(req.body?.pages, 10),
+    });
+    res.status(202).json(job);
+  });
+
   router.post(
     "/sidecar/bourso/connect",
-    asyncHandler(async (req, res) => {
-      const userId = bodyUserId(req);
-      const customerId = asOptionalString(req.body?.customerId || req.body?.customer_id);
-      const password = asOptionalString(req.body?.password);
-      const saveCustomerId = toBool(
-        req.body?.saveCustomerId ??
-          req.body?.save_customer_id,
-        true,
-      );
-      const pages = asOptionalInteger(req.body?.pages, 10);
-      const connectionId = asOptionalString(req.body?.connectionId || req.body?.connection_id);
-
-      const result = await syncBoursoSidecar({
-        repository,
-        userId,
-        connectionId,
-        customerId,
-        password,
-        pages,
-        saveCustomerId,
-      });
-
-      res.json(publicSyncResult(result));
-    }),
+    sidecarCredentialLimiter,
+    startBoursoJob,
   );
 
   router.post(
     "/sidecar/bourso/sync",
+    sidecarCredentialLimiter,
+    startBoursoJob,
+  );
+
+  router.get(
+    "/sidecar/bourso/jobs/:jobId",
     asyncHandler(async (req, res) => {
-      const userId = bodyUserId(req);
-      const customerId = asOptionalString(
-        req.body?.customerId || req.body?.customer_id,
-      );
-      const password = asOptionalString(req.body?.password);
-      const saveCustomerId = toBool(
-        req.body?.saveCustomerId ?? req.body?.save_customer_id,
-        true,
-      );
-      const pages = asOptionalInteger(req.body?.pages, 10);
-      const connectionId = asOptionalString(req.body?.connectionId || req.body?.connection_id);
-
-      const result = await syncBoursoSidecar({
-        repository,
-        userId,
-        connectionId,
-        customerId,
-        password,
-        saveCustomerId,
-        pages,
+      const userId = requireSessionUserId(req);
+      const job = getBoursoJob(userId, req.params.jobId);
+      if (!job) {
+        throw httpErrorWithCode(
+          404,
+          "Tâche de synchronisation BoursoBank introuvable",
+          "JOB_NOT_FOUND",
+        );
+      }
+      res.json({
+        ...job,
+        result: job.result ? publicSyncResult(job.result) : null,
       });
+    }),
+  );
 
-      res.json(publicSyncResult(result));
+  router.delete(
+    "/sidecar/bourso/jobs/:jobId",
+    asyncHandler(async (req, res) => {
+      const userId = requireSessionUserId(req);
+      res.json(cancelBoursoJob(userId, req.params.jobId));
     }),
   );
 

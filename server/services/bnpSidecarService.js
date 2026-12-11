@@ -33,9 +33,11 @@ import {
 import {
   decodeHtmlEntities,
   finiteNumber,
+  isEmployeeSavingsLabel,
   isoDate,
   nullableNumber,
 } from "./sidecarFormat.js";
+import { archiveMissingSidecarAccounts } from "./sidecarReconciliation.js";
 
 export const BNP_PROVIDER = PROVIDERS.BNP_SIDECAR || "bnp-sidecar";
 const BNP_CUSTOMER_ID_KEY = "bnpCustomerId";
@@ -151,13 +153,18 @@ export const getBnpStatus = (repository, userId) => {
     customerIdSaved: Boolean(saved?.customerId),
     passwordRequired: true,
     mfa: "file-broker",
+    // Le CLI BNP fournit les comptes et les transactions, pas les lignes de
+    // portefeuille : un PEA/CTO est valorisé par son solde global.
+    positionsSupported: false,
   };
 };
 
 export const mapBnpAccountType = (account = {}) => {
   const kind = String(account.kind || account.type || "").toLowerCase();
   const label = `${account.name || ""} ${account.product || ""}`.toUpperCase();
+  // Un prêt reste un prêt, même si son libellé contient « participation ».
   if (kind === "loan") return "LOAN";
+  if (isEmployeeSavingsLabel(label)) return "EMPLOYEE_SAVINGS";
   if (kind === "trading" || kind === "securities") {
     return label.includes("PEA") ? "PEA" : "SECURITIES";
   }
@@ -274,6 +281,8 @@ export const applyBnpExport = ({
   let accountsSynced = 0;
   let transactionsImported = 0;
   const errors = [];
+  const seenExternalIds = new Set();
+  const today = new Date().toISOString().slice(0, 10);
 
   for (const rawAccount of payload.accounts) {
     try {
@@ -308,6 +317,18 @@ export const applyBnpExport = ({
         },
       });
       accountsSynced += 1;
+      seenExternalIds.add(externalId);
+      const snapshotBalance = nullableNumber(rawAccount.balance);
+      if (snapshotBalance != null) {
+        repository.saveSnapshot(
+          userId,
+          account.id,
+          today,
+          snapshotBalance,
+          rawAccount.currency || "EUR",
+          BNP_PROVIDER,
+        );
+      }
 
       const transactions = Array.isArray(rawAccount.transactions)
         ? rawAccount.transactions
@@ -350,6 +371,11 @@ export const applyBnpExport = ({
     });
   }
 
+  const importStatus = String(payload.status || "ok").toLowerCase();
+  const importComplete =
+    ["ok", "success", "complete"].includes(importStatus) &&
+    errors.length === 0;
+
   const archived =
     accountsSynced > 0
       ? markSidecarPriority({
@@ -360,6 +386,15 @@ export const applyBnpExport = ({
           archiveAccounts: true,
         })
       : { linked: [], archivedAccounts: 0 };
+  const reconciledArchived = importComplete
+    ? archiveMissingSidecarAccounts({
+        repository,
+        userId,
+        provider: BNP_PROVIDER,
+        connectionId: connection.id,
+        seenExternalIds,
+      })
+    : 0;
 
   const status = errors.length > 0 ? "partial" : "success";
   repository.updateConnector(connection.id, userId, {
@@ -392,7 +427,7 @@ export const applyBnpExport = ({
     accountsSynced,
     transactionsImported,
     holdingsSynced: 0,
-    archivedAccounts: archived.archivedAccounts,
+    archivedAccounts: archived.archivedAccounts + reconciledArchived,
     errors,
     connection: repository.getConnector(connection.id, userId),
   };

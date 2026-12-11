@@ -557,11 +557,13 @@ describe("validations des services externes (sans appel réseau)", () => {
     }
   });
 
-  it("Bourso : 400 sans identifiants", async () => {
+  it("Bourso legacy : les routes supprimées renvoient 404", async () => {
+    // SEC-19 : les routes /api/bourso/* qui acceptaient des identifiants
+    // brutes n'existent plus. La synchronisation passe par le sidecar.
     const accounts = await postJson("/bourso/accounts", {});
-    expect(accounts.status).toBe(400);
+    expect(accounts.status).toBe(404);
     const sync = await postJson("/bourso/sync", {});
-    expect(sync.status).toBe(400);
+    expect(sync.status).toBe(404);
   });
 });
 

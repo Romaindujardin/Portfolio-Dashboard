@@ -4,6 +4,7 @@
 // sans les restrictions de la DSP2 (qui limite à 90 jours et exclut le PEA/CTO).
 
 import { spawn } from "child_process";
+import { randomUUID } from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -11,6 +12,10 @@ import { decryptJson } from "../lib/secrets.js";
 import { nowIso, round2 } from "../lib/validate.js";
 import { PROVIDERS } from "../connectors/types.js";
 import { convertBoursoSymbolToYahoo } from "./marketData.js";
+import { archiveMissingSidecarAccounts } from "./sidecarReconciliation.js";
+import { markSidecarPriority } from "./sidecarPriority.js";
+import { findOnPath, resolveExecutable } from "./sidecarProcess.js";
+import { isEmployeeSavingsLabel } from "./sidecarFormat.js";
 import {
   deleteUserSecret,
   deleteUserSecretRaw,
@@ -34,24 +39,10 @@ export const resolveBoursoCliPath = () => {
     process.env.BOURSO_CLI_PATH,
     path.resolve(process.cwd(), "../bourso-api/target/release/bourso-cli"),
     path.resolve(process.cwd(), "../bourso-api/target/debug/bourso-cli"),
-  ].filter(Boolean);
-
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-      } catch {
-        throw new Error(
-          `bourso-cli non exécutable: ${candidate}. Vérifiez les permissions (chmod +x).`,
-        );
-      }
-      return candidate;
-    }
-  }
-
-  throw new Error(
-    "bourso-cli introuvable. Définissez BOURSO_CLI_PATH ou compilez bourso-api (cargo build --release).",
-  );
+    path.join(os.homedir(), ".local/bin/bourso-cli"),
+    findOnPath("bourso-cli"),
+  ];
+  return resolveExecutable(candidates, "bourso-cli", "BOURSO_CLI_PATH");
 };
 
 export const isBoursoCliAvailable = () => {
@@ -86,7 +77,7 @@ const removeBoursoSandboxHome = (sandboxHome) => {
 const BOURSO_TIMEOUT_MS =
   Number(process.env.BOURSO_TIMEOUT_MS) > 0
     ? Number(process.env.BOURSO_TIMEOUT_MS)
-    : 120_000;
+    : 300_000;
 const BOURSO_MAX_OUTPUT_BYTES =
   Number(process.env.BOURSO_MAX_OUTPUT_BYTES) > 0
     ? Number(process.env.BOURSO_MAX_OUTPUT_BYTES)
@@ -135,7 +126,13 @@ const buildBoursoEnv = (sandboxHome) => {
   return env;
 };
 
-export const runBoursoCli = ({ args, customerId, password }) => {
+export const runBoursoCli = ({
+  args,
+  customerId,
+  password,
+  signal = null,
+  onOutput = null,
+}) => {
   const cliPath = resolveBoursoCliPath();
   const sandboxHome = password
     ? createBoursoSandboxHome(customerId, password)
@@ -155,6 +152,16 @@ export const runBoursoCli = ({ args, customerId, password }) => {
       let stderrBytes = 0;
       let timedOut = false;
       let outputLimitReached = false;
+      let aborted = false;
+
+      const abort = () => {
+        aborted = true;
+        child.kill("SIGKILL");
+      };
+      if (signal) {
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
+      }
 
       const timer = setTimeout(() => {
         timedOut = true;
@@ -173,7 +180,18 @@ export const runBoursoCli = ({ args, customerId, password }) => {
           child.kill("SIGKILL");
           return current;
         }
-        return current + chunk;
+        const next = current + chunk;
+        if (onOutput) {
+          try {
+            onOutput(next, stream);
+          } catch (callbackError) {
+            console.warn(
+              "⚠️ Callback de sortie bourso-cli en erreur:",
+              callbackError,
+            );
+          }
+        }
+        return next;
       };
 
       child.stdout.on("data", (data) => {
@@ -184,10 +202,15 @@ export const runBoursoCli = ({ args, customerId, password }) => {
       });
       child.on("error", (error) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
         reject(error);
       });
       child.on("close", (code) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        if (aborted) {
+          return reject(new Error("Synchronisation BoursoBank annulée."));
+        }
         if (timedOut) {
           return reject(
             new Error(`bourso-cli n'a pas répondu en ${BOURSO_TIMEOUT_MS} ms`),
@@ -552,57 +575,60 @@ export const sanitizeBoursoConnectorMetadata = (db) => {
   return sanitized;
 };
 
-/**
- * Synchronise les comptes BoursoBank via le sidecar CLI
- * - Extrait comptes bancaires, livrets, PEA, CTO, Assurance-Vie
- * - Met à jour les comptes dans la table `accounts` (provider: 'bourso-sidecar')
- * - Extrait les positions de titres pour les comptes de trading (PEA/CTO) et les enregistre dans `holdings`
- * - Extrait les transactions historiques complètes et les insère dans `transactions`
- */
-export const syncBoursoSidecar = async ({
+export const resolveBoursoCredentials = ({
   repository,
   userId,
   customerId: directCustomerId = null,
   password: directPassword = null,
-  pages = 10,
-  connectionId = null,
-  saveCustomerId = true,
 }) => {
-  if (!userId) {
-    throw boursoError("user_id requis pour la synchronisation", {
-      status: 400,
-      code: "USER_REQUIRED",
-    });
-  }
-
   let customerId = String(directCustomerId || "").trim();
-  const password = directPassword;
-
   if (!customerId) {
     customerId = getBoursoSavedCustomerId(repository, userId) || "";
   }
-
   if (!customerId) {
     throw boursoError("Identifiant client BoursoBank requis.", {
       status: 400,
       code: "CUSTOMER_ID_REQUIRED",
     });
   }
-  if (!password) {
+  if (!directPassword) {
     throw boursoError(
       "Mot de passe BoursoBank requis à chaque synchronisation (il n'est jamais enregistré).",
       { status: 400, code: "PASSWORD_REQUIRED" },
     );
   }
+  return { customerId, password: directPassword };
+};
 
-  if (saveCustomerId && directCustomerId) {
-    saveBoursoCustomerId(repository, userId, customerId);
+export const resolveBoursoConnection = ({
+  repository,
+  userId,
+  connectionId = null,
+}) => {
+  // Trouver ou créer la connexion dans la table `connections`.
+  let connection = null;
+  if (connectionId) {
+    connection = repository.getConnector(connectionId, userId);
+    if (!connection) {
+      throw boursoError("Connexion BoursoBank introuvable.", {
+        status: 404,
+        code: "CONNECTION_NOT_FOUND",
+      });
+    }
+  } else {
+    connection = repository
+      .listConnectors(userId)
+      .find((c) => c.provider === BOURSO_PROVIDER);
   }
 
-  // Trouver ou créer la connexion dans la table `connections`
-  let connection = connectionId
-    ? repository.getConnector(connectionId, userId)
-    : repository.listConnectors(userId).find((c) => c.provider === BOURSO_PROVIDER);
+  // Le connectionId vient du client : il ne doit jamais permettre de
+  // réutiliser la connexion d'un autre provider pour la synchro Bourso.
+  if (connection && connection.provider !== BOURSO_PROVIDER) {
+    throw boursoError(
+      "La connexion fournie n'est pas une connexion BoursoBank.",
+      { status: 400, code: "INVALID_CONNECTION" },
+    );
+  }
 
   if (!connection) {
     connection = repository.createConnector(userId, {
@@ -639,11 +665,93 @@ export const syncBoursoSidecar = async ({
     });
   }
 
+  return connection;
+};
+
+export const mapBoursoAccountType = (account = {}) => {
+  const kind = String(account.kind || "").toLowerCase();
+  const nameUpper = String(account.name || "").toUpperCase();
+
+  if (kind === "loans" || kind === "loan") return "LOAN";
+  // Un PEE/PERCO peut être exposé comme un compte de trading ou d'épargne :
+  // le libellé prime sur le kind pour ne pas le classer en titres ordinaires.
+  if (isEmployeeSavingsLabel(nameUpper)) return "EMPLOYEE_SAVINGS";
+  if (kind === "banking") return "CHECKING";
+  if (kind === "savings" || kind === "saving") return "SAVINGS";
+  if (kind === "trading") {
+    return nameUpper.includes("PEA") ? "PEA" : "SECURITIES";
+  }
+  if (
+    nameUpper.includes("LIVRET") ||
+    nameUpper.includes("LDDS") ||
+    nameUpper.includes("EPARGNE") ||
+    nameUpper.includes("ÉPARGNE") ||
+    nameUpper.includes("CSL")
+  ) {
+    return "SAVINGS";
+  }
+  if (nameUpper.includes("PEA")) return "PEA";
+  if (
+    nameUpper.includes("ASSURANCE") ||
+    nameUpper.includes("VIE") ||
+    nameUpper.includes("PER") ||
+    nameUpper.includes("CTO") ||
+    nameUpper.includes("TITRES")
+  ) {
+    return "SECURITIES";
+  }
+  return "CHECKING";
+};
+
+/**
+ * Synchronise les comptes BoursoBank via le sidecar CLI
+ * - Extrait comptes bancaires, livrets, PEA, CTO, Assurance-Vie
+ * - Met à jour les comptes dans la table `accounts` (provider: 'bourso-sidecar')
+ * - Extrait les positions de titres pour les comptes de trading (PEA/CTO) et les enregistre dans `holdings`
+ * - Extrait les transactions historiques complètes et les insère dans `transactions`
+ */
+export const syncBoursoSidecar = async ({
+  repository,
+  userId,
+  customerId: directCustomerId = null,
+  password: directPassword = null,
+  pages = 10,
+  connectionId = null,
+  saveCustomerId = true,
+  signal = null,
+  onOutput = null,
+}) => {
+  if (!userId) {
+    throw boursoError("user_id requis pour la synchronisation", {
+      status: 400,
+      code: "USER_REQUIRED",
+    });
+  }
+
+  const { customerId, password } = resolveBoursoCredentials({
+    repository,
+    userId,
+    customerId: directCustomerId,
+    password: directPassword,
+  });
+
+  if (saveCustomerId && directCustomerId) {
+    saveBoursoCustomerId(repository, userId, customerId);
+  }
+
+  const connection = resolveBoursoConnection({
+    repository,
+    userId,
+    connectionId,
+  });
+
   const runId = repository.startSyncRun(userId, connection.id, BOURSO_PROVIDER);
   let accountsSynced = 0;
   let transactionsImported = 0;
   let holdingsSynced = 0;
   const errors = [];
+  const seenExternalIds = new Set();
+  const today = new Date().toISOString().slice(0, 10);
 
   try {
     // 1. Lister les comptes via bourso-cli accounts
@@ -651,6 +759,8 @@ export const syncBoursoSidecar = async ({
       args: ["accounts"],
       customerId,
       password,
+      signal,
+      onOutput,
     });
 
     const rawAccounts = parseAccountsFromOutput(accStdout);
@@ -660,47 +770,8 @@ export const syncBoursoSidecar = async ({
 
     for (const rawAcc of rawAccounts) {
       try {
-        // Mappage du type de compte
-        let accountType = "CHECKING";
+        const accountType = mapBoursoAccountType(rawAcc);
         const kind = String(rawAcc.kind || "").toLowerCase();
-        const nameUpper = String(rawAcc.name || "").toUpperCase();
-
-        if (kind === "banking") {
-          accountType = "CHECKING";
-        } else if (kind === "savings" || kind === "saving") {
-          accountType = "SAVINGS";
-        } else if (kind === "trading") {
-          if (nameUpper.includes("PEA")) {
-            accountType = "PEA";
-          } else {
-            accountType = "SECURITIES";
-          }
-        } else if (kind === "loans" || kind === "loan") {
-          accountType = "LOAN";
-        } else {
-          if (
-            nameUpper.includes("LIVRET") ||
-            nameUpper.includes("LDDS") ||
-            nameUpper.includes("EPARGNE") ||
-            nameUpper.includes("ÉPARGNE") ||
-            nameUpper.includes("CSL")
-          ) {
-            accountType = "SAVINGS";
-          } else if (nameUpper.includes("PEA")) {
-            accountType = "PEA";
-          } else if (
-            nameUpper.includes("ASSURANCE") ||
-            nameUpper.includes("VIE") ||
-            nameUpper.includes("PER") ||
-            nameUpper.includes("CTO") ||
-            nameUpper.includes("TITRES")
-          ) {
-            accountType = "SECURITIES";
-          } else {
-            accountType = "CHECKING";
-          }
-        }
-
         const isTrading = kind === "trading";
         const bankName = String(rawAcc.bankName || "").trim();
         // Les comptes de trading externes (ex. PEE Natixis) ne sont pas gérés
@@ -718,6 +789,8 @@ export const syncBoursoSidecar = async ({
               args: ["summary", "--account", rawAcc.id],
               customerId,
               password,
+              signal,
+              onOutput,
             });
             snapshot = extractJsonFromOutput(summaryStdout);
             if (snapshot?.schema !== "bourso-sidecar/trading-summary/v1") {
@@ -765,6 +838,15 @@ export const syncBoursoSidecar = async ({
         });
 
         accountsSynced++;
+        seenExternalIds.add(`bourso-${rawAcc.id}`);
+        repository.saveSnapshot(
+          userId,
+          syncedAccount.id,
+          today,
+          accountBalance,
+          "EUR",
+          BOURSO_PROVIDER,
+        );
 
         // 2. Si compte de trading Bourso (PEA / CTO) : importer les positions
         //    depuis le résumé. Une erreur de résumé efface le cash précédent.
@@ -859,6 +941,8 @@ export const syncBoursoSidecar = async ({
               ],
               customerId,
               password,
+              signal,
+              onOutput,
             });
             const txCsv = extractCsvFromOutput(txStdout, "date,");
             const parsedTx = parseCsvText(txCsv);
@@ -948,12 +1032,42 @@ export const syncBoursoSidecar = async ({
             repository.cleanAuthorizationDuplicates(syncedAccount.id, userId);
           } catch (txErr) {
             console.warn(`Transactions non extraites pour le compte ${rawAcc.name}:`, txErr.message);
+            errors.push({
+              accountId: rawAcc.id,
+              name: rawAcc.name,
+              step: "transactions",
+              error: txErr.message,
+            });
           }
         }
       } catch (accErr) {
         errors.push({ accountId: rawAcc.id, name: rawAcc.name, error: accErr.message });
       }
     }
+
+    // Comme BNP et Fortuneo, le sidecar BoursoBank remplace Enable Banking
+    // pour cette banque : les comptes DSP2 déjà importés sont archivés pour
+    // éviter les doublons dans la synthèse.
+    if (accountsSynced > 0) {
+      markSidecarPriority({
+        repository,
+        userId,
+        bankKey: "bourso",
+        sidecarConnectionId: connection.id,
+        archiveAccounts: true,
+      });
+    }
+
+    const archivedAccounts =
+      errors.length === 0
+        ? archiveMissingSidecarAccounts({
+            repository,
+            userId,
+            provider: BOURSO_PROVIDER,
+            connectionId: connection.id,
+            seenExternalIds,
+          })
+        : 0;
 
     repository.finishSyncRun(runId, {
       status: errors.length > 0 ? "partial" : "success",
@@ -967,6 +1081,7 @@ export const syncBoursoSidecar = async ({
       accountsSynced,
       transactionsImported,
       holdingsSynced,
+      archivedAccounts,
       errors,
       connection: repository.getConnector(connection.id, userId),
     };
@@ -983,4 +1098,214 @@ export const syncBoursoSidecar = async ({
     });
     throw err;
   }
+};
+
+// ─── Jobs de synchronisation BoursoBank ────────────────────────────────────
+// Le CLI peut attendre une validation dans l'application mobile (MFA). La
+// requête HTTP ne doit donc pas rester ouverte : on renvoie un jobId et le
+// client interroge son état. Le QR code n'est volontairement pas traité.
+
+const BOURSO_JOB_TTL_MS = 15 * 60 * 1000;
+const BOURSO_ACTIVE_STATUSES = new Set(["PENDING", "running", "mfa_required"]);
+const BOURSO_MFA_PATTERN =
+  /(open the BoursoBank app and validate|attente de la notification)/i;
+const boursoJobs = new Map();
+const activeBoursoJobsByUser = new Map();
+
+const detectBoursoMfa = (text) => BOURSO_MFA_PATTERN.test(String(text || ""));
+
+const pruneBoursoJobs = () => {
+  const cutoff = Date.now() - BOURSO_JOB_TTL_MS;
+  for (const [jobId, job] of boursoJobs) {
+    if (BOURSO_ACTIVE_STATUSES.has(job.status)) continue;
+    const updatedAt = Date.parse(job.updatedAt);
+    if (!Number.isFinite(updatedAt) || updatedAt < cutoff) {
+      boursoJobs.delete(jobId);
+    }
+  }
+};
+
+const executeBoursoJob = async ({
+  job,
+  repository,
+  userId,
+  connection,
+  customerId,
+  password,
+  pages,
+}) => {
+  try {
+    if (job.cancelled) {
+      job.status = "cancelled";
+      job.code = "CANCELLED";
+      job.error = "Synchronisation BoursoBank annulée.";
+      job.message = job.error;
+      return;
+    }
+    job.status = "running";
+    job.message = "Synchronisation BoursoBank en cours...";
+    job.updatedAt = nowIso();
+
+    const result = await syncBoursoSidecar({
+      repository,
+      userId,
+      connectionId: connection.id,
+      customerId,
+      password,
+      pages,
+      saveCustomerId: false,
+      signal: job.controller.signal,
+      onOutput: (text) => {
+        if (
+          !job.cancelled &&
+          job.status === "running" &&
+          detectBoursoMfa(text)
+        ) {
+          job.status = "mfa_required";
+          job.message =
+            "Validez la connexion dans l'application BoursoBank. Le dashboard attend.";
+          job.updatedAt = nowIso();
+        }
+      },
+    });
+
+    job.result = result;
+    if (job.cancelled) {
+      job.status = "cancelled";
+      job.code = "CANCELLED";
+      job.error = "Synchronisation BoursoBank annulée.";
+      job.message = job.error;
+    } else {
+      job.status = "success";
+      job.code = null;
+      job.error = null;
+      job.message = "Synchronisation BoursoBank terminée.";
+    }
+  } catch (error) {
+    if (job.cancelled) {
+      job.status = "cancelled";
+      job.code = "CANCELLED";
+      job.error = "Synchronisation BoursoBank annulée.";
+    } else {
+      job.status = "error";
+      job.code = error.code || "BOURSO_SYNC_ERROR";
+      job.error = error.message;
+    }
+    job.message = job.error;
+  } finally {
+    job.updatedAt = nowIso();
+    activeBoursoJobsByUser.delete(userId);
+  }
+};
+
+export const startBoursoSidecarSync = ({
+  repository,
+  userId,
+  customerId = null,
+  password = null,
+  pages = 10,
+  connectionId = null,
+  saveCustomerId = true,
+}) => {
+  if (!userId) {
+    throw boursoError("user_id requis pour la synchronisation", {
+      status: 400,
+      code: "USER_REQUIRED",
+    });
+  }
+
+  pruneBoursoJobs();
+  const { customerId: resolvedCustomerId, password: secret } =
+    resolveBoursoCredentials({
+      repository,
+      userId,
+      customerId,
+      password,
+    });
+
+  if (saveCustomerId && customerId) {
+    saveBoursoCustomerId(repository, userId, resolvedCustomerId);
+  }
+
+  if (activeBoursoJobsByUser.has(userId)) {
+    throw boursoError(
+      "Une synchronisation BoursoBank est déjà en cours pour ce profil.",
+      { status: 409, code: "JOB_ALREADY_RUNNING" },
+    );
+  }
+
+  const connection = resolveBoursoConnection({
+    repository,
+    userId,
+    connectionId,
+  });
+  const job = {
+    id: randomUUID(),
+    userId,
+    status: "PENDING",
+    message: "Synchronisation BoursoBank en attente...",
+    result: null,
+    error: null,
+    code: null,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    cancelled: false,
+    controller: new AbortController(),
+  };
+
+  boursoJobs.set(job.id, job);
+  activeBoursoJobsByUser.set(userId, job.id);
+
+  void executeBoursoJob({
+    job,
+    repository,
+    userId,
+    connection,
+    customerId: resolvedCustomerId,
+    password: secret,
+    pages,
+  }).catch((error) => {
+    console.error("❌ Job BoursoBank inattendu:", error);
+    job.status = "error";
+    job.code = "BOURSO_SYNC_ERROR";
+    job.error = error.message;
+    job.message = error.message;
+    job.updatedAt = nowIso();
+    activeBoursoJobsByUser.delete(userId);
+  });
+
+  return { jobId: job.id, status: "PENDING" };
+};
+
+export const getBoursoJob = (userId, jobId) => {
+  const job = boursoJobs.get(String(jobId || ""));
+  if (!job || job.userId !== userId) return null;
+  return {
+    jobId: job.id,
+    status: job.status,
+    message: job.message,
+    result: job.result,
+    error: job.error,
+    code: job.code,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  };
+};
+
+export const cancelBoursoJob = (userId, jobId) => {
+  const job = boursoJobs.get(String(jobId || ""));
+  if (!job || job.userId !== userId) {
+    throw boursoError("Tâche de synchronisation BoursoBank introuvable.", {
+      status: 404,
+      code: "JOB_NOT_FOUND",
+    });
+  }
+  if (!BOURSO_ACTIVE_STATUSES.has(job.status)) {
+    return { accepted: false, cancelled: false };
+  }
+  job.cancelled = true;
+  job.message = "Annulation de la synchronisation BoursoBank...";
+  job.updatedAt = nowIso();
+  job.controller.abort();
+  return { accepted: true, cancelled: true };
 };

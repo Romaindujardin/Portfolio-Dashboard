@@ -25,6 +25,20 @@ export const nullableNumber = (value) => {
   return Number.isFinite(number) ? number : null;
 };
 
+const normalizeLabel = (value) =>
+  String(value ?? "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+/** Détecte une enveloppe d'épargne salariale (PEE, PERCO, PERCOL, intéressement). */
+export const isEmployeeSavingsLabel = (value) => {
+  const label = normalizeLabel(value);
+  return /(epargne salariale|plan d'epargne entreprise|\bpee\b|\bperco\b|\bpercol\b|interessement)/.test(
+    label,
+  );
+};
+
 export const isoDate = (value) => {
   if (value == null) return null;
   const text = String(value).trim();

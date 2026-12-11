@@ -554,6 +554,23 @@ export interface BoursoSidecarStatus {
   passwordRequired: boolean;
 }
 
+export interface BoursoJob {
+  jobId: string;
+  status:
+    | "PENDING"
+    | "running"
+    | "mfa_required"
+    | "success"
+    | "error"
+    | "cancelled";
+  message?: string | null;
+  result?: SidecarSyncResult | null;
+  error?: string | null;
+  code?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export const getBoursoSidecarStatus = () =>
   request<BoursoSidecarStatus>("/sidecar/bourso/status");
 
@@ -567,14 +584,7 @@ export const connectBoursoSidecar = (
     pages?: number;
   },
 ) =>
-  request<{
-    status: string;
-    accountsSynced: number;
-    transactionsImported: number;
-    holdingsSynced: number;
-    connection: Connection;
-    errors?: SidecarError[];
-  }>("/sidecar/bourso/connect", {
+  request<BoursoJob>("/sidecar/bourso/connect", {
     ...json({ user_id: userId, ...payload }),
   });
 
@@ -588,16 +598,18 @@ export const syncBoursoSidecar = (
     pages?: number;
   },
 ) =>
-  request<{
-    status: string;
-    accountsSynced: number;
-    transactionsImported: number;
-    holdingsSynced: number;
-    connection: Connection;
-    errors?: SidecarError[];
-  }>("/sidecar/bourso/sync", {
+  request<BoursoJob>("/sidecar/bourso/sync", {
     ...json({ user_id: userId, ...(payload || {}) }),
   });
+
+export const getBoursoSidecarJob = (jobId: string) =>
+  request<BoursoJob>(`/sidecar/bourso/jobs/${encodeURIComponent(jobId)}`);
+
+export const cancelBoursoSidecarJob = (jobId: string) =>
+  request<{ accepted: boolean; cancelled: boolean }>(
+    `/sidecar/bourso/jobs/${encodeURIComponent(jobId)}`,
+    { method: "DELETE" },
+  );
 
 export const deleteBoursoSidecarCredentials = () =>
   request<{ deleted: boolean }>("/sidecar/bourso/credentials", {
@@ -612,6 +624,7 @@ export interface BnpSidecarStatus {
   customerIdSaved: boolean;
   passwordRequired: boolean;
   mfa: string;
+  positionsSupported?: boolean;
 }
 
 export interface BnpMfaAction {

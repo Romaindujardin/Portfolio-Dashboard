@@ -3,10 +3,12 @@ import Database from "better-sqlite3";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { afterEach, describe, it, expect, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { initializePortfolioSchema } from "../server/db/portfolioSchema.js";
 import { PortfolioRepository } from "../server/services/portfolioRepository.js";
 import {
+  mapBoursoAccountType,
+  resolveBoursoCliPath,
   parseAccountsFromOutput,
   parseCsvText,
   extractCsvFromOutput,
@@ -56,6 +58,72 @@ describe("BoursoBank Sidecar Service", () => {
     db = new Database(":memory:");
     initializePortfolioSchema(db);
     repo = new PortfolioRepository(db);
+  });
+
+  it("classe l'épargne salariale en EMPLOYEE_SAVINGS", () => {
+    expect(mapBoursoAccountType({ kind: "trading", name: "PEE Natixis" })).toBe(
+      "EMPLOYEE_SAVINGS",
+    );
+    expect(
+      mapBoursoAccountType({ kind: "savings", name: "PERCO Entreprise" }),
+    ).toBe("EMPLOYEE_SAVINGS");
+    expect(
+      mapBoursoAccountType({ kind: "banking", name: "Épargne salariale" }),
+    ).toBe("EMPLOYEE_SAVINGS");
+    expect(
+      mapBoursoAccountType({ kind: "trading", name: "PEA BoursoBank" }),
+    ).toBe("PEA");
+    expect(
+      mapBoursoAccountType({ kind: "loan", name: "Prêt participation" }),
+    ).toBe("LOAN");
+  });
+
+  it("résout bourso-cli via l'environnement, le workspace, ~/.local/bin puis le PATH", () => {
+    const savedPath = process.env.PATH;
+    const savedCli = process.env.BOURSO_CLI_PATH;
+    const savedHome = process.env.HOME;
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "bourso-resolve-"));
+    const workspace = path.join(tempDir, "workspace");
+    const home = path.join(tempDir, "home");
+    const pathBin = path.join(tempDir, "path-bin");
+    for (const directory of [workspace, home, pathBin]) {
+      fs.mkdirSync(directory, { recursive: true });
+    }
+    // Le code cherche ../bourso-api par rapport au dossier du projet.
+    const workspaceCli = path.join(
+      tempDir,
+      "bourso-api/target/release/bourso-cli",
+    );
+    const homeCli = path.join(home, ".local/bin/bourso-cli");
+    const pathCli = path.join(pathBin, "bourso-cli");
+    for (const cliPath of [workspaceCli, homeCli, pathCli]) {
+      fs.mkdirSync(path.dirname(cliPath), { recursive: true });
+      fs.writeFileSync(cliPath, "#!/bin/sh\n", { mode: 0o700 });
+    }
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(workspace);
+    process.env.HOME = home;
+    process.env.PATH = pathBin;
+    try {
+      process.env.BOURSO_CLI_PATH = pathCli;
+      expect(resolveBoursoCliPath()).toBe(pathCli);
+
+      delete process.env.BOURSO_CLI_PATH;
+      expect(resolveBoursoCliPath()).toBe(workspaceCli);
+
+      fs.rmSync(workspaceCli);
+      expect(resolveBoursoCliPath()).toBe(homeCli);
+
+      fs.rmSync(homeCli);
+      expect(resolveBoursoCliPath()).toBe(pathCli);
+    } finally {
+      cwdSpy.mockRestore();
+      if (savedCli === undefined) delete process.env.BOURSO_CLI_PATH;
+      else process.env.BOURSO_CLI_PATH = savedCli;
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      process.env.PATH = savedPath;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("parseAccountsFromOutput extrait correctement les comptes Banking, Saving et Trading (PEA, CTO)", () => {
@@ -568,6 +636,13 @@ process.exit(2);
         pages: 1,
       });
 
+    const writeCli = (source: string, name: string) => {
+      const cliPath = path.join(tempDir, name);
+      fs.writeFileSync(cliPath, source, { mode: 0o755 });
+      fs.chmodSync(cliPath, 0o755);
+      return cliPath;
+    };
+
     beforeEach(() => {
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "bourso-fake-"));
       cliPath = path.join(tempDir, "bourso-cli");
@@ -664,7 +739,7 @@ process.exit(2);
         .find((account: any) => account.name === "PEE");
       expect(pee.balance).toBe(9913.66);
       expect(pee.cashBalance).toBeNull();
-      expect(pee.type).toBe("SECURITIES");
+      expect(pee.type).toBe("EMPLOYEE_SAVINGS");
       expect(repo.listHoldings(pee.id, USER)).toHaveLength(0);
 
       const run = db
@@ -700,5 +775,136 @@ process.exit(2);
         .get();
       expect(run.status).toBe("partial");
     });
+
+    it("enregistre un snapshot par compte et par jour, sans doublon", async () => {
+      await sync();
+      const accounts = repo.listAccounts(USER);
+      const countSnapshots = () =>
+        db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM balance_snapshots WHERE user_id = ?",
+          )
+          .get(USER).count;
+
+      expect(accounts).toHaveLength(2);
+      expect(countSnapshots()).toBe(2);
+      const rows = db
+        .prepare(
+          "SELECT account_id, date, balance, source FROM balance_snapshots WHERE user_id = ?",
+        )
+        .all(USER);
+      expect(rows.every((row: any) => row.source === BOURSO_PROVIDER)).toBe(
+        true,
+      );
+      expect(
+        rows.every((row: any) => /^\d{4}-\d{2}-\d{2}$/.test(row.date)),
+      ).toBe(true);
+
+      await sync();
+      expect(countSnapshots()).toBe(2);
+    });
+
+    it("archive un compte absent d'un second export complet", async () => {
+      await sync();
+      const pea = repo
+        .listAccounts(USER)
+        .find((account: any) => account.type === "PEA");
+      expect(pea).toBeTruthy();
+
+      const bankingOnlyCli = fakeCli.replace(
+        /\nAccount \{\n {4}id: "acc_pea",[\s\S]*?\n\}\n/,
+        "\n",
+      );
+      expect(bankingOnlyCli).not.toContain('id: "acc_pea"');
+      process.env.BOURSO_CLI_PATH = writeCli(
+        bankingOnlyCli,
+        "bourso-cli-banking",
+      );
+
+      const result = await sync();
+      expect(result.errors).toEqual([]);
+      expect(result.archivedAccounts).toBe(1);
+
+      const archived = repo
+        .listAccounts(USER, { includeArchived: true })
+        .find((account: any) => account.id === pea.id);
+      expect(archived.isArchived).toBe(true);
+    });
+
+    it("n'archive pas un compte absent après un run partiel", async () => {
+      await sync();
+      const pea = repo
+        .listAccounts(USER)
+        .find((account: any) => account.type === "PEA");
+      expect(pea).toBeTruthy();
+
+      const bankingOnlyCli = fakeCli.replace(
+        /\nAccount \{\n {4}id: "acc_pea",[\s\S]*?\n\}\n/,
+        "\n",
+      );
+      const failingTxCli = bankingOnlyCli.replace(
+        'if (command === "transactions") {',
+        'if (command === "transactions") { console.error("transactions indisponibles"); process.exit(1);',
+      );
+      expect(failingTxCli).toContain("transactions indisponibles");
+      process.env.BOURSO_CLI_PATH = writeCli(
+        failingTxCli,
+        "bourso-cli-failing",
+      );
+
+      const result = await sync();
+      expect(result.errors).toEqual([
+        expect.objectContaining({ step: "transactions" }),
+      ]);
+
+      const stillActive = repo.getAccount(pea.id, USER);
+      expect(stillActive.isArchived).toBe(false);
+      const run = db
+        .prepare("SELECT status FROM sync_runs ORDER BY rowid DESC LIMIT 1")
+        .get();
+      expect(run.status).toBe("partial");
+    });
+  });
+
+  it("refuse une connexion d'un autre provider", async () => {
+    const connection = repo.createConnector("Romain", {
+      provider: "enable-banking",
+      label: "Enable Banking",
+      status: "active",
+    });
+
+    await expect(
+      syncBoursoSidecar({
+        repository: repo,
+        userId: "Romain",
+        connectionId: connection.id,
+        customerId: "customer",
+        password: "password",
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: "INVALID_CONNECTION",
+    });
+    expect(
+      repo
+        .listAccounts("Romain")
+        .filter((account: any) => account.provider === BOURSO_PROVIDER),
+    ).toHaveLength(0);
+  });
+
+  it("refuse un connectionId inconnu sans créer de connexion", async () => {
+    await expect(
+      syncBoursoSidecar({
+        repository: repo,
+        userId: "Romain",
+        connectionId: "connexion-inconnue",
+        customerId: "customer",
+        password: "password",
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: "CONNECTION_NOT_FOUND",
+    });
+    expect(repo.listConnectors("Romain")).toHaveLength(0);
   });
 });

@@ -30,10 +30,12 @@ import {
 import {
   decodeHtmlEntities,
   finiteNumber,
+  isEmployeeSavingsLabel,
   isoDate,
   mapAssetClass,
   nullableNumber,
 } from "./sidecarFormat.js";
+import { archiveMissingSidecarAccounts } from "./sidecarReconciliation.js";
 
 export const FORTUNEO_PROVIDER =
   PROVIDERS.FORTUNEO_SIDECAR || "fortuneo-sidecar";
@@ -163,6 +165,7 @@ export const mapFortuneoAccountType = (account = {}) => {
     account.typeLabel || ""
   }`.toUpperCase();
   if (kind === "loan") return "LOAN";
+  if (isEmployeeSavingsLabel(label)) return "EMPLOYEE_SAVINGS";
   if (kind === "trading") {
     return label.includes("PEA") ? "PEA" : "SECURITIES";
   }
@@ -269,9 +272,10 @@ export const mapFortuneoPosition = (position = {}, account = {}) => {
         : stockSymbol && ISIN_RE.test(stockSymbol)
           ? stockSymbol.toUpperCase()
           : null;
+  const ticker = stockSymbol || (codeType !== "ISIN" ? code : null);
   return {
     isin: isinCandidate,
-    ticker: stockSymbol || (codeType !== "ISIN" ? code : null),
+    ticker,
     name:
       decodeHtmlEntities(position.label) ||
       decodeHtmlEntities(position.description) ||
@@ -331,6 +335,8 @@ export const applyFortuneoExport = ({
   let transactionsImported = 0;
   let holdingsSynced = 0;
   const errors = [];
+  const seenExternalIds = new Set();
+  const today = new Date().toISOString().slice(0, 10);
 
   for (const rawAccount of payload.accounts) {
     try {
@@ -338,9 +344,10 @@ export const applyFortuneoExport = ({
       if (!accountId) {
         throw new Error("Compte Fortuneo sans identifiant.");
       }
+      const externalId = `fortuneo-${accountId}`;
       const account = repository.upsertSyncedAccount(userId, {
         provider: FORTUNEO_PROVIDER,
-        externalId: `fortuneo-${accountId}`,
+        externalId,
         connectionId: connection.id,
         name:
           decodeHtmlEntities(rawAccount.label) ||
@@ -364,6 +371,18 @@ export const applyFortuneoExport = ({
         },
       });
       accountsSynced += 1;
+      seenExternalIds.add(externalId);
+      const snapshotBalance = nullableNumber(rawAccount.balance);
+      if (snapshotBalance != null) {
+        repository.saveSnapshot(
+          userId,
+          account.id,
+          today,
+          snapshotBalance,
+          rawAccount.currency || "EUR",
+          FORTUNEO_PROVIDER,
+        );
+      }
 
       const transactions = Array.isArray(rawAccount.transactions)
         ? rawAccount.transactions
@@ -383,16 +402,17 @@ export const applyFortuneoExport = ({
         repository.cleanAuthorizationDuplicates(account.id, userId);
       }
 
-      const positions = Array.isArray(rawAccount.positions)
-        ? rawAccount.positions
-        : [];
+      const hasPositions = Array.isArray(rawAccount.positions);
+      const positions = hasPositions ? rawAccount.positions : [];
       const investedPositions = positions.filter(
         (position) => !isFortuneoLiquidityPosition(position),
       );
+      const seenHoldingIds = new Set();
       let totalHoldingsValue = 0;
       for (const rawPosition of investedPositions) {
         const holding = mapFortuneoPosition(rawPosition, rawAccount);
-        repository.upsertHolding(userId, account.id, holding);
+        const saved = repository.upsertHolding(userId, account.id, holding);
+        if (saved?.id) seenHoldingIds.add(saved.id);
         holdingsSynced += 1;
         totalHoldingsValue += finiteNumber(holding.value, 0);
       }
@@ -400,8 +420,14 @@ export const applyFortuneoExport = ({
       // Supprime l'ancienne ligne synthétique « XX-liquidity » importée par
       // les versions précédentes. Les liquidités sont désormais représentées
       // uniquement par le cash_balance du compte.
+      // Si l'export ne contient pas de liste de positions, on conserve les
+      // positions existantes : l'absence de la clé ne prouve pas une vente.
       for (const existing of repository.listHoldings(account.id, userId)) {
         if (String(existing.ticker || "").trim().toLowerCase() === "xx-liquidity") {
+          repository.deleteHolding(existing.id, account.id, userId);
+          continue;
+        }
+        if (hasPositions && !seenHoldingIds.has(existing.id)) {
           repository.deleteHolding(existing.id, account.id, userId);
         }
       }
@@ -433,6 +459,11 @@ export const applyFortuneoExport = ({
     });
   }
 
+  const importStatus = String(payload.status || "ok").toLowerCase();
+  const importComplete =
+    ["ok", "success", "complete"].includes(importStatus) &&
+    errors.length === 0;
+
   const archived =
     accountsSynced > 0
       ? markSidecarPriority({
@@ -443,6 +474,15 @@ export const applyFortuneoExport = ({
           archiveAccounts: true,
         })
       : { linked: [], archivedAccounts: 0 };
+  const reconciledArchived = importComplete
+    ? archiveMissingSidecarAccounts({
+        repository,
+        userId,
+        provider: FORTUNEO_PROVIDER,
+        connectionId: connection.id,
+        seenExternalIds,
+      })
+    : 0;
 
   const status = errors.length > 0 ? "partial" : "success";
   repository.updateConnector(connection.id, userId, {
@@ -475,7 +515,7 @@ export const applyFortuneoExport = ({
     accountsSynced,
     transactionsImported,
     holdingsSynced,
-    archivedAccounts: archived.archivedAccounts,
+    archivedAccounts: archived.archivedAccounts + reconciledArchived,
     errors,
     connection: repository.getConnector(connection.id, userId),
   };

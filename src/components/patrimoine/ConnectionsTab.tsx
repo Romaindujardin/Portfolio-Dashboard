@@ -22,12 +22,14 @@ import type {
   IntegrationStatus,
 } from "../../types/portfolio";
 import {
+  BoursoJob,
   BoursoSidecarStatus,
   BnpSidecarJob,
   BnpSidecarStatus,
   FortuneoSidecarJob,
   FortuneoSidecarStatus,
   cancelBnpSidecarJob,
+  cancelBoursoSidecarJob,
   cancelFortuneoSidecarJob,
   completeConnection,
   connectBoursoSidecar,
@@ -38,6 +40,7 @@ import {
   disconnect,
   getBnpSidecarJob,
   getBnpSidecarStatus,
+  getBoursoSidecarJob,
   getBoursoSidecarStatus,
   getCountries,
   getFortuneoSidecarJob,
@@ -175,6 +178,9 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
   });
   const [boursoBusy, setBoursoBusy] = useState(false);
   const [boursoError, setBoursoError] = useState("");
+  const [boursoJobId, setBoursoJobId] = useState<string | null>(null);
+  const [boursoJob, setBoursoJob] = useState<BoursoJob | null>(null);
+  const [boursoCancelling, setBoursoCancelling] = useState(false);
 
   // ===== Sidecar BNP Paribas =====
   const [bnpStatus, setBnpStatus] = useState<BnpSidecarStatus | null>(null);
@@ -338,6 +344,81 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
     reloadBoursoStatus();
   }, []);
 
+  const finalizeBoursoSuccess = async (job: BoursoJob) => {
+    setBoursoBusy(false);
+    setBoursoJobId(null);
+    setBoursoJob(null);
+    setBoursoModalOpen(false);
+    setBoursoForm((prev) => ({ ...prev, password: "" }));
+    setTargetConnectionId(null);
+    reloadBoursoStatus();
+    try {
+      await onReload();
+    } catch {
+      // La synchronisation a réussi : une erreur de rechargement ne doit pas
+      // être présentée comme un échec de connexion.
+    }
+    const result = job.result;
+    const errors = Array.isArray(result?.errors) ? result.errors : [];
+    if (errors.length > 0) {
+      notify(
+        "error",
+        `BoursoBank synchronisée partiellement : ${errors[0]?.error || "erreur de positions"}. Les positions ou le cash peuvent être incomplets.`,
+      );
+    } else {
+      notify(
+        "success",
+        `BoursoBank synchronisée via le sidecar ! ${result?.accountsSynced ?? 0} compte(s) (courant, livrets, PEA), ${result?.transactionsImported ?? 0} transaction(s), ${result?.holdingsSynced ?? 0} position(s).`,
+      );
+    }
+  };
+
+  // Polling du job BoursoBank : la validation mobile peut survenir plusieurs
+  // minutes après le lancement. Aucun QR code ni code MFA n'est demandé ici.
+  useEffect(() => {
+    if (!boursoJobId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      try {
+        const job = await getBoursoSidecarJob(boursoJobId);
+        if (!active) return;
+        setBoursoJob(job);
+        if (job.status === "success") {
+          await finalizeBoursoSuccess(job);
+          return;
+        }
+        if (job.status === "error" || job.status === "cancelled") {
+          setBoursoBusy(false);
+          setBoursoJobId(null);
+          setBoursoJob(null);
+          setBoursoError(
+            job.status === "cancelled"
+              ? job.message || "Synchronisation BoursoBank annulée."
+              : job.error || "Synchronisation BoursoBank interrompue.",
+          );
+          return;
+        }
+        timer = setTimeout(tick, 1500);
+      } catch (err) {
+        if (!active) return;
+        setBoursoError(
+          err instanceof Error
+            ? err.message
+            : "Impossible de suivre la synchronisation BoursoBank.",
+        );
+        timer = setTimeout(tick, 2500);
+      }
+    };
+    void tick();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+    // Le polling ne doit pas redémarrer si les callbacks du parent changent.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boursoJobId]);
+
   const isBoursoInstitution = (inst: Institution) => {
     const name = (inst.name || "").toLowerCase();
     const id = (inst.id || "").toLowerCase();
@@ -383,6 +464,83 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
     return null;
   };
 
+  const openBoursoModal = (connectionId: string | null = null) => {
+    setTargetConnectionId(connectionId);
+    setBoursoError("");
+    setBoursoJobId(null);
+    setBoursoJob(null);
+    setBoursoBusy(false);
+    setBoursoCancelling(false);
+    reloadBoursoStatus();
+    setBoursoModalOpen(true);
+  };
+
+  const closeBoursoModal = async () => {
+    if (boursoJobId) {
+      try {
+        const cancellation = await cancelBoursoSidecarJob(boursoJobId);
+        if (!cancellation.cancelled) {
+          const finished = await getBoursoSidecarJob(boursoJobId);
+          if (finished.status === "success") {
+            await finalizeBoursoSuccess(finished);
+            return;
+          }
+        }
+      } catch {
+        // La tâche est peut-être déjà terminée.
+      }
+    }
+    setBoursoJobId(null);
+    setBoursoJob(null);
+    setBoursoBusy(false);
+    setBoursoCancelling(false);
+    setBoursoModalOpen(false);
+    setBoursoError("");
+    setTargetConnectionId(null);
+    setBoursoForm((prev) => ({ ...prev, password: "" }));
+  };
+
+  const handleCancelBourso = async () => {
+    if (!boursoJobId || boursoCancelling) return;
+    setBoursoCancelling(true);
+    try {
+      const result = await cancelBoursoSidecarJob(boursoJobId);
+      if (!result.cancelled) {
+        const finished = await getBoursoSidecarJob(boursoJobId);
+        if (finished.status === "success") {
+          await finalizeBoursoSuccess(finished);
+          return;
+        }
+        if (finished.status === "error") {
+          setBoursoJob(finished);
+          setBoursoJobId(null);
+          setBoursoBusy(false);
+          setBoursoError(
+            finished.error || "Synchronisation BoursoBank interrompue.",
+          );
+          return;
+        }
+        setBoursoJobId(null);
+        setBoursoJob(null);
+        setBoursoBusy(false);
+        setBoursoError("La synchronisation BoursoBank est déjà terminée.");
+        return;
+      }
+      setBoursoJobId(null);
+      setBoursoJob(null);
+      setBoursoBusy(false);
+      setBoursoError("Synchronisation BoursoBank annulée.");
+    } catch (err) {
+      setBoursoError(
+        err instanceof Error
+          ? err.message
+          : "Annulation de la synchronisation BoursoBank impossible.",
+      );
+    } finally {
+      setBoursoCancelling(false);
+    }
+  };
+
   const handleConnectBourso = async () => {
     const customerId = boursoForm.customerId.trim();
     const password = boursoForm.password;
@@ -398,35 +556,22 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
     }
     setBoursoBusy(true);
     setBoursoError("");
+    setBoursoJob(null);
+    setBoursoJobId(null);
     try {
-      const res = await connectBoursoSidecar(userId, {
+      const job = await connectBoursoSidecar(userId, {
         customerId,
         password,
         saveCustomerId: boursoForm.saveCustomerId,
         pages: Number(boursoForm.pages) || 10,
         connectionId: targetConnectionId || undefined,
       });
-      setBoursoModalOpen(false);
+      setBoursoJob(job);
+      setBoursoJobId(job.jobId);
       setBoursoForm((prev) => ({ ...prev, password: "" }));
-      setTargetConnectionId(null);
-      reloadBoursoStatus();
-      await onReload();
-      const errors = Array.isArray(res.errors) ? res.errors : [];
-      if (errors.length > 0) {
-        notify(
-          "error",
-          `BoursoBank synchronisée partiellement : ${errors[0]?.error || "erreur de positions"}. Les positions ou le cash peuvent être incomplets.`,
-        );
-        return;
-      }
-      notify(
-        "success",
-        `BoursoBank synchronisée via le sidecar ! ${res.accountsSynced} compte(s) (courant, livrets, PEA), ${res.transactionsImported} transaction(s), ${res.holdingsSynced} position(s).`,
-      );
     } catch (err) {
-      setBoursoError(err instanceof Error ? err.message : "Erreur de connexion BoursoBank.");
-    } finally {
       setBoursoBusy(false);
+      setBoursoError(err instanceof Error ? err.message : "Erreur de connexion BoursoBank.");
     }
   };
 
@@ -733,9 +878,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
       return;
     }
     if (isBoursoInstitution(institution)) {
-      setTargetConnectionId(null);
-      reloadBoursoStatus();
-      setBoursoModalOpen(true);
+      openBoursoModal();
       return;
     }
 
@@ -811,9 +954,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
       return;
     }
     if (sidecarKind === "bourso") {
-      setTargetConnectionId(connection.id);
-      reloadBoursoStatus();
-      setBoursoModalOpen(true);
+      openBoursoModal(connection.id);
       return;
     }
     setSyncingId(connection.id);
@@ -836,9 +977,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
       await onReload();
       const status = (error as { status?: number })?.status;
       if (connection.provider === "bourso-sidecar" && status === 428) {
-        setTargetConnectionId(connection.id);
-        reloadBoursoStatus();
-        setBoursoModalOpen(true);
+        openBoursoModal(connection.id);
         setBoursoError(
           "Saisissez le mot de passe BoursoBank pour synchroniser ce compte.",
         );
@@ -1040,11 +1179,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
-                onClick={() => {
-                  setTargetConnectionId(null);
-                  reloadBoursoStatus();
-                  setBoursoModalOpen(true);
-                }}
+                onClick={() => openBoursoModal()}
               >
                 <Zap className="h-3.5 w-3.5 text-[#c8a55e]" /> Sidecar BoursoBank
               </Button>
@@ -1280,11 +1415,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
                         <Button
                           size="sm"
                           variant="primary"
-                          onClick={() => {
-                            setTargetConnectionId(connection.id);
-                            reloadBoursoStatus();
-                            setBoursoModalOpen(true);
-                          }}
+                          onClick={() => openBoursoModal(connection.id)}
                           title="Extraire comptes, PEA & historique complet via le Sidecar"
                         >
                           <Zap className="h-3.5 w-3.5" /> Sidecar
@@ -1368,15 +1499,13 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
         open={boursoModalOpen}
         title="Connexion Sidecar BoursoBank"
         onClose={() => {
-          setBoursoModalOpen(false);
-          setBoursoError("");
+          void closeBoursoModal();
         }}
         footer={
           <>
             <Button
               onClick={() => {
-                setBoursoModalOpen(false);
-                setBoursoError("");
+                void closeBoursoModal();
               }}
             >
               Annuler
@@ -1386,6 +1515,8 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
               onClick={handleConnectBourso}
               loading={boursoBusy}
               disabled={
+                boursoBusy ||
+                Boolean(boursoJobId) ||
                 !boursoForm.password ||
                 (!boursoStatus?.customerIdSaved && !boursoForm.customerId.trim())
               }
@@ -1399,13 +1530,38 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
           {boursoError && (
             <ErrorBanner message={boursoError} onClose={() => setBoursoError("")} />
           )}
+          {boursoJobId && (
+            <div className="rounded-lg border border-[#c8a55e]/30 bg-[#c8a55e]/5 p-3 text-xs text-[#d4d4d4]">
+              <p className="flex items-center gap-2 font-semibold text-[#c8a55e]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {boursoJob?.status === "mfa_required"
+                  ? "Validez la connexion dans l'application BoursoBank. Le dashboard attend."
+                  : "Synchronisation BoursoBank en cours..."}
+              </p>
+              <p className="mt-1 text-[11px] text-[#a0a0a0]">
+                {boursoJob?.status === "mfa_required"
+                  ? "Ouvrez l'application BoursoBank et validez la demande de connexion. Aucun code n'est à saisir ici."
+                  : "L'extraction des comptes, positions et transactions peut prendre quelques minutes."}
+              </p>
+              <Button
+                size="sm"
+                variant="danger"
+                className="mt-2"
+                onClick={handleCancelBourso}
+                loading={boursoCancelling}
+                disabled={boursoCancelling}
+              >
+                Annuler la synchronisation
+              </Button>
+            </div>
+          )}
           <div className="rounded-lg border border-[#c8a55e]/25 bg-[#c8a55e]/5 p-3 text-xs text-[#d4d4d4]">
             <p className="font-semibold text-[#c8a55e] flex items-center gap-1.5 mb-1">
               <Sparkles className="h-3.5 w-3.5" />
               Accès complet à vos enveloppes BoursoBank
             </p>
             <p className="text-[11px] text-[#a0a0a0]">
-              Contrairement à l'agrégation DSP2 (Enable Banking) qui est légalement bridée à 90 jours et exclut le PEA/CTO, le sidecar local extrait l'intégralité de vos comptes (Courants, Livrets, PEA, CTO, Assurance-Vie) et toutes vos transactions.
+              Contrairement à l'agrégation DSP2 (Enable Banking) qui est légalement bridée à 90 jours et exclut le PEA/CTO, le sidecar local extrait l'intégralité de vos comptes (Courants, Livrets, PEA, CTO, Assurance-Vie) et l'historique des transactions des comptes bancaires.
             </p>
           </div>
 
@@ -1422,6 +1578,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
               value={boursoForm.customerId}
               onChange={(e) => setBoursoForm({ ...boursoForm, customerId: e.target.value })}
               placeholder={boursoStatus?.customerIdSaved ? "•••••••• (mémorisé)" : "Ex: 12345678"}
+              disabled={boursoBusy}
             />
           </Field>
 
@@ -1435,6 +1592,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
               value={boursoForm.password}
               onChange={(e) => setBoursoForm({ ...boursoForm, password: e.target.value })}
               placeholder="Mot de passe BoursoBank"
+              disabled={boursoBusy}
             />
           </Field>
 
@@ -1442,7 +1600,8 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
             <button
               type="button"
               onClick={handleForgetBoursoCredentials}
-              className="inline-flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 transition-colors"
+              disabled={boursoBusy}
+              className="inline-flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Oublier l'identifiant enregistré
@@ -1459,6 +1618,7 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
                 onChange={(e) =>
                   setBoursoForm({ ...boursoForm, pages: Math.max(1, parseInt(e.target.value) || 1) })
                 }
+                disabled={boursoBusy}
               />
             </Field>
 
@@ -1470,7 +1630,8 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
                   onChange={(e) =>
                     setBoursoForm({ ...boursoForm, saveCustomerId: e.target.checked })
                   }
-                  className="rounded border-[rgba(255,255,255,0.2)] bg-[#141414] text-[#c8a55e] focus:ring-0"
+                  disabled={boursoBusy}
+                  className="rounded border-[rgba(255,255,255,0.2)] bg-[#141414] text-[#c8a55e] focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
                 />
                 Mémoriser l'identifiant client
               </label>
@@ -1522,6 +1683,12 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
               Le sidecar local extrait tous les comptes (courants, livrets, PEA, titres,
               assurance-vie) et tout l'historique disponible. Le code secret est saisi à
               chaque exécution et n'est jamais enregistré.
+              {bnpStatus?.positionsSupported === false && (
+                <>
+                  {" "}Le CLI BNP ne fournit pas les positions détaillées : un PEA ou un
+                  compte-titres est valorisé par son solde global.
+                </>
+              )}
             </p>
           </div>
 

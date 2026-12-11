@@ -92,6 +92,15 @@ describe("Fortuneo Sidecar Service", () => {
       mapFortuneoAccountType({ kind: "trading", typeLabel: "Compte-titres" }),
     ).toBe("SECURITIES");
     expect(mapFortuneoAccountType({ kind: "loan" })).toBe("LOAN");
+    expect(
+      mapFortuneoAccountType({ kind: "trading", typeLabel: "PEE" }),
+    ).toBe("EMPLOYEE_SAVINGS");
+    expect(
+      mapFortuneoAccountType({ kind: "savings", label: "PERCO" }),
+    ).toBe("EMPLOYEE_SAVINGS");
+    expect(
+      mapFortuneoAccountType({ kind: "loan", label: "Prêt participation" }),
+    ).toBe("LOAN");
   });
 
   it("mappe transactions et positions Fortuneo", () => {
@@ -139,6 +148,18 @@ describe("Fortuneo Sidecar Service", () => {
       value: 1600,
       assetClass: "EQUITY",
     });
+
+    const unidentified = mapFortuneoPosition(
+      {
+        label: "Fonds sans code",
+        quantity: 2,
+        unitPrice: 50,
+        unitValue: 55,
+        currency: "EUR",
+      },
+      { currency: "EUR" },
+    );
+    expect(unidentified).toMatchObject({ isin: null, ticker: null, price: 55 });
   });
 
   it("importe comptes, transactions et positions puis archive Enable Banking", () => {
@@ -328,5 +349,200 @@ describe("Fortuneo Sidecar Service", () => {
 
     expect(deleteFortuneoCredentials(repository, USER)).toBe(true);
     expect(getFortuneoSavedCredentials(repository, USER)).toBeNull();
+  });
+
+  it("enregistre un snapshot idempotent par compte et par jour", () => {
+    const connection = repository.createConnector(USER, {
+      provider: FORTUNEO_PROVIDER,
+      label: "Fortuneo (Sidecar)",
+      status: "active",
+      aspspName: "Fortuneo",
+    });
+
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: fortuneoExport(),
+    });
+
+    const accounts = repository.listAccounts(USER);
+    const today = new Date().toISOString().slice(0, 10);
+    expect(accounts).toHaveLength(2);
+    for (const account of accounts) {
+      const snapshots = repository.listSnapshots(account.id, USER);
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots[0]).toMatchObject({
+        date: today,
+        balance: account.balance,
+        source: FORTUNEO_PROVIDER,
+      });
+    }
+
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: fortuneoExport(),
+    });
+
+    for (const account of accounts) {
+      expect(repository.listSnapshots(account.id, USER)).toHaveLength(1);
+    }
+  });
+
+  it("archive les comptes absents d'un export complet", () => {
+    const connection = repository.createConnector(USER, {
+      provider: FORTUNEO_PROVIDER,
+      label: "Fortuneo (Sidecar)",
+      status: "active",
+      aspspName: "Fortuneo",
+    });
+
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: fortuneoExport(),
+    });
+
+    const partial = fortuneoExport();
+    partial.accounts = partial.accounts.slice(0, 1);
+    const result = applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: partial,
+    });
+
+    expect(result.archivedAccounts).toBe(1);
+    expect(repository.listAccounts(USER)).toHaveLength(1);
+    const all = repository.listAccounts(USER, { includeArchived: true });
+    const pea = all.find((entry: any) => entry.name === "PEA Fortuneo");
+    expect(pea.isArchived).toBe(true);
+  });
+
+  it("n'archive pas les comptes sur un export partiel ou en erreur", () => {
+    const connection = repository.createConnector(USER, {
+      provider: FORTUNEO_PROVIDER,
+      label: "Fortuneo (Sidecar)",
+      status: "active",
+      aspspName: "Fortuneo",
+    });
+
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: fortuneoExport(),
+    });
+
+    const partial = fortuneoExport();
+    partial.accounts = partial.accounts.slice(0, 1);
+    partial.status = "partial";
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: partial,
+    });
+    expect(repository.listAccounts(USER)).toHaveLength(2);
+
+    const withError = fortuneoExport();
+    withError.accounts = withError.accounts.slice(0, 1);
+    withError.errors = [
+      { account: "fortuneo-pea-1", error: "Erreur export partiel" },
+    ];
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: withError,
+    });
+
+    const activeNames = repository
+      .listAccounts(USER)
+      .map((entry: any) => entry.name);
+    expect(activeNames).toContain("Compte de chèques Fortuneo");
+    expect(activeNames).toContain("PEA Fortuneo");
+  });
+
+  it("supprime les positions absentes d'un export complet", () => {
+    const connection = repository.createConnector(USER, {
+      provider: FORTUNEO_PROVIDER,
+      label: "Fortuneo (Sidecar)",
+      status: "active",
+      aspspName: "Fortuneo",
+    });
+
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: fortuneoExport(),
+    });
+
+    const pea = repository
+      .listAccounts(USER)
+      .find((entry: any) => entry.name === "PEA Fortuneo");
+    expect(repository.listHoldings(pea.id, USER)).toHaveLength(1);
+
+    const next = fortuneoExport();
+    const nextPea = next.accounts.find(
+      (entry: any) => entry.id === "fortuneo-pea-1",
+    );
+    if (!nextPea) throw new Error("PEA Fortuneo absent du fixture");
+    nextPea.positions = [];
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: next,
+    });
+
+    const updatedPea = repository
+      .listAccounts(USER)
+      .find((entry: any) => entry.name === "PEA Fortuneo");
+    expect(repository.listHoldings(updatedPea.id, USER)).toEqual([]);
+    expect(repository.listAccounts(USER)).toHaveLength(2);
+  });
+
+  it("conserve les positions quand la liste est absente", () => {
+    const connection = repository.createConnector(USER, {
+      provider: FORTUNEO_PROVIDER,
+      label: "Fortuneo (Sidecar)",
+      status: "active",
+      aspspName: "Fortuneo",
+    });
+
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: fortuneoExport(),
+    });
+
+    const pea = repository
+      .listAccounts(USER)
+      .find((entry: any) => entry.name === "PEA Fortuneo");
+    expect(repository.listHoldings(pea.id, USER)).toHaveLength(1);
+
+    const next = fortuneoExport();
+    const nextPea = next.accounts.find(
+      (entry: any) => entry.id === "fortuneo-pea-1",
+    );
+    if (!nextPea) throw new Error("PEA Fortuneo absent du fixture");
+    delete (nextPea as any).positions;
+    applyFortuneoExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: next,
+    });
+
+    const updatedPea = repository
+      .listAccounts(USER)
+      .find((entry: any) => entry.name === "PEA Fortuneo");
+    expect(repository.listHoldings(updatedPea.id, USER)).toHaveLength(1);
   });
 });

@@ -97,6 +97,15 @@ describe("BNP Sidecar Service", () => {
     );
     expect(mapBnpAccountType({ kind: "insurance" })).toBe("SECURITIES");
     expect(mapBnpAccountType({ kind: "loan" })).toBe("LOAN");
+    expect(mapBnpAccountType({ kind: "trading", name: "PEE Natixis" })).toBe(
+      "EMPLOYEE_SAVINGS",
+    );
+    expect(mapBnpAccountType({ kind: "savings", name: "PERCOL" })).toBe(
+      "EMPLOYEE_SAVINGS",
+    );
+    expect(
+      mapBnpAccountType({ kind: "loan", name: "Prêt participation" }),
+    ).toBe("LOAN");
   });
 
   it("mappe une transaction BNP avec dédoublonnage et décodage HTML", () => {
@@ -183,6 +192,7 @@ describe("BNP Sidecar Service", () => {
       customerIdSaved: true,
       passwordRequired: true,
       mfa: "file-broker",
+      positionsSupported: false,
     });
     expect(getUserSecret(db, USER, "bnpPassword")).toBeNull();
 
@@ -195,5 +205,162 @@ describe("BNP Sidecar Service", () => {
       /7 à 10 chiffres/,
     );
     expect(getBnpSavedCredentials(repository, USER)).toBeNull();
+  });
+
+  it("enregistre un snapshot idempotent par compte et par jour", () => {
+    const connection = repository.createConnector(USER, {
+      provider: BNP_PROVIDER,
+      label: "BNP Paribas (Sidecar)",
+      status: "active",
+      aspspName: "BNP Paribas",
+    });
+
+    applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: bnpExport(),
+    });
+
+    const accounts = repository.listAccounts(USER);
+    const today = new Date().toISOString().slice(0, 10);
+    expect(accounts).toHaveLength(3);
+    for (const account of accounts) {
+      const snapshots = repository.listSnapshots(account.id, USER);
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots[0]).toMatchObject({
+        date: today,
+        balance: account.balance,
+        source: BNP_PROVIDER,
+      });
+    }
+
+    applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: bnpExport(),
+    });
+
+    for (const account of accounts) {
+      expect(repository.listSnapshots(account.id, USER)).toHaveLength(1);
+    }
+  });
+
+  it("n'enregistre pas de snapshot sans solde fiable", () => {
+    const connection = repository.createConnector(USER, {
+      provider: BNP_PROVIDER,
+      label: "BNP Paribas (Sidecar)",
+      status: "active",
+      aspspName: "BNP Paribas",
+    });
+
+    const result = applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: {
+        schema: "bnp-sidecar/export/v1",
+        status: "ok",
+        accounts: [
+          {
+            uid: "no-balance",
+            externalId: "bnp_no-balance",
+            name: "Compte sans solde",
+            kind: "banking",
+            currency: "EUR",
+            balance: null,
+            transactions: [],
+          },
+        ],
+        errors: [],
+      },
+    });
+
+    expect(result.accountsSynced).toBe(1);
+    const account = repository.listAccounts(USER)[0];
+    expect(repository.listSnapshots(account.id, USER)).toEqual([]);
+  });
+
+  it("archive les comptes absents d'un export complet", () => {
+    const connection = repository.createConnector(USER, {
+      provider: BNP_PROVIDER,
+      label: "BNP Paribas (Sidecar)",
+      status: "active",
+      aspspName: "BNP Paribas",
+    });
+
+    applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: bnpExport(),
+    });
+
+    const partial = bnpExport();
+    partial.accounts = partial.accounts.slice(0, 1);
+    const result = applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: partial,
+    });
+
+    expect(result.archivedAccounts).toBe(2);
+    expect(repository.listAccounts(USER)).toHaveLength(1);
+    const all = repository.listAccounts(USER, { includeArchived: true });
+    const savings = all.find((entry: any) => entry.name === "Livret A");
+    const pea = all.find((entry: any) => entry.name === "PEA BNP");
+    const checking = all.find(
+      (entry: any) => entry.name === "Compte de chèques",
+    );
+    expect(savings.isArchived).toBe(true);
+    expect(pea.isArchived).toBe(true);
+    expect(checking.isArchived).toBe(false);
+  });
+
+  it("n'archive pas les comptes sur un export partiel ou en erreur", () => {
+    const connection = repository.createConnector(USER, {
+      provider: BNP_PROVIDER,
+      label: "BNP Paribas (Sidecar)",
+      status: "active",
+      aspspName: "BNP Paribas",
+    });
+
+    applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: bnpExport(),
+    });
+
+    const partial = bnpExport();
+    partial.accounts = partial.accounts.slice(0, 1);
+    partial.status = "partial";
+    applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: partial,
+    });
+    expect(repository.listAccounts(USER)).toHaveLength(3);
+
+    const withError = bnpExport();
+    withError.accounts = withError.accounts.slice(0, 1);
+    withError.errors = [
+      { account: "checking-1", error: "Erreur export partiel" },
+    ];
+    applyBnpExport({
+      repository,
+      userId: USER,
+      connection,
+      payload: withError,
+    });
+
+    const activeNames = repository
+      .listAccounts(USER)
+      .map((entry: any) => entry.name);
+    expect(activeNames).toContain("Livret A");
+    expect(activeNames).toContain("PEA BNP");
   });
 });

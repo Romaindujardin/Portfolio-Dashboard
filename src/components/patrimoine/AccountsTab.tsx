@@ -1938,8 +1938,16 @@ const HoldingsModal: React.FC<{
                       <td className="py-2 pr-2">
                         <p className="text-[#e5e5e5]">{holding.name || holding.ticker}</p>
                         <p className="text-[10px] text-[#6a6a6a]">
-                          {holding.ticker}
-                          {holding.isin ? ` · ${holding.isin}` : ""}
+                          {holding.ticker || holding.isin ? (
+                            <>
+                              {holding.ticker}
+                              {holding.isin ? ` · ${holding.isin}` : ""}
+                            </>
+                          ) : (
+                            <span className="text-[#c8a55e]">
+                              Prix non rafraîchissable
+                            </span>
+                          )}
                         </p>
                       </td>
                       <td className="py-2 pr-2 tabular-nums text-[#d4d4d4]">{holding.quantity}</td>
@@ -1965,6 +1973,12 @@ const HoldingsModal: React.FC<{
                 })}
               </tbody>
             </table>
+            {holdings.some((holding) => !holding.ticker && !holding.isin) && (
+              <p className="mt-2 text-[10px] leading-relaxed text-[#8a8a8a]">
+                Les positions sans ISIN ni ticker gardent leur dernier prix connu.
+                Elles ne peuvent pas être rafraîchies par le service de marché.
+              </p>
+            )}
             <p className="mt-2 text-right text-xs text-[#8a8a8a]">
               Valeur des positions : <span className="font-medium text-[#f5f5f5]">{formatEur(totalValue)}</span>
             </p>
