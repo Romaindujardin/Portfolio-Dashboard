@@ -1,0 +1,208 @@
+# Configuration
+
+L'application fonctionne avec des valeurs par défaut. Le fichier `.env` est optionnel en local. En Docker, les variables sont lues dans `.env.production` par `docker-compose.yml`.
+
+## Ordre de priorité
+
+Pour les réglages serveur :
+
+1. variable d'environnement du processus ;
+2. fichier `.env` chargé par le serveur en local ;
+3. valeur par défaut du code.
+
+Pour Enable Banking, la configuration enregistrée dans l'interface est chiffrée en base. Les variables d'environnement `ENABLE_BANKING_*` sont prioritaires sur la configuration stockée.
+
+Pour les clés API utilisateur, la valeur du coffre du profil est prioritaire. Les secrets ne se configurent pas dans `.env`.
+
+## Fichiers
+
+| Fichier | Usage |
+| :--- | :--- |
+| `.env.example` | Modèle de développement local |
+| `.env` | Configuration locale, ignorée par git |
+| `.env.production.example` | Modèle de déploiement Docker |
+| `.env.production` | Valeurs réelles de production, ignorée par git |
+| `data/.portfolio-secret` | Clé AES-256-GCM générée automatiquement |
+| `data/.portfolio-session-secret` | Clé HMAC des sessions, générée automatiquement |
+
+Ne versionnez jamais `.env`, `.env.production`, `data/` ou `secrets/`.
+
+## Serveur
+
+| Variable | Défaut | Description |
+| :--- | :--- | :--- |
+| `NODE_ENV` | non défini | `production` active les cookies `Secure`, le service des fichiers statiques et les contrôles de production. |
+| `PORT` | `3001` | Port HTTP du serveur. |
+| `HOST` | `127.0.0.1` | Interface d'écoute. Utiliser `0.0.0.0` uniquement dans Docker ou derrière un proxy. |
+| `APP_URL` | `https://localhost:5173` | Origine publique de l'application. Sert aux callbacks OAuth et aux redirections. |
+| `SERVE_STATIC` | `true` si `NODE_ENV=production` | Sert le build Vite depuis `dist/`. |
+| `TRUST_PROXY` | `1` en production | Active la confiance aux en-têtes `X-Forwarded-*` du reverse proxy. |
+| `CORS_ORIGINS` | vide | Origines supplémentaires autorisées, séparées par des virgules. |
+| `CSP_MODE` | `report-only` | `enforce` bloque les violations CSP au lieu de seulement les signaler. |
+| `DATABASE_PATH` | `./portfolio.db` | Fichier SQLite. En Docker : `/app/data/portfolio.db`. |
+| `BACKUP_DIR` | `./backups` | Dossier des sauvegardes. |
+| `BACKUP_RETENTION_DAYS` | `30` | Durée de conservation des sauvegardes. `0` purge toutes les sauvegardes. |
+| `SOURCE_DATABASE_PATH` | `./portfolio.db` | Source de `npm run db:prepare-docker`. |
+| `DOCKER_DATABASE_PATH` | `./data/portfolio.db` | Destination de `npm run db:prepare-docker`. |
+
+## Authentification
+
+| Variable | Défaut | Description |
+| :--- | :--- | :--- |
+| `AUTH_SETUP_TOKEN` | vide | Jeton de création de profil. 16 caractères minimum. Obligatoire en production pour ouvrir la création. |
+| `BASIC_AUTH_USER` | vide | Utilisateur HTTP Basic. |
+| `BASIC_AUTH_PASSWORD` | vide | Mot de passe HTTP Basic. La valeur d'exemple est refusée au démarrage. |
+| `REQUIRE_AUTH` | `true` en production | Exige HTTP Basic. Peut être mis à `false` uniquement si un proxy authentifie déjà l'accès. |
+| `ADMIN_USERS` | premier profil | Liste de profils autorisés à modifier la configuration Enable Banking globale. |
+| `PORTFOLIO_SESSION_SECRET` | fichier local | Secret HMAC des cookies de session. Une valeur explicite remplace le fichier. |
+| `PORTFOLIO_SECRET_KEY` | fichier local | Clé AES-256-GCM du coffre de secrets. Une valeur explicite remplace le fichier. |
+
+### Générer les secrets
+
+```bash
+openssl rand -hex 32   # PORTFOLIO_SECRET_KEY ou PORTFOLIO_SESSION_SECRET
+openssl rand -hex 24   # AUTH_SETUP_TOKEN
+```
+
+### Avertissement sur la rotation
+
+Si vous changez `PORTFOLIO_SECRET_KEY`, les secrets déjà chiffrés deviennent illisibles. Il faut les saisir de nouveau dans les paramètres. Si vous changez `PORTFOLIO_SESSION_SECRET`, toutes les sessions actives sont invalidées.
+
+## Enable Banking
+
+| Variable | Défaut | Description |
+| :--- | :--- | :--- |
+| `ENABLE_BANKING_APP_ID` | vide | Identifiant de l'application PSD2. |
+| `ENABLE_BANKING_PRIVATE_KEY_PATH` | vide | Chemin absolu du fichier PEM. |
+| `ENABLE_BANKING_PRIVATE_KEY` | vide | Contenu PEM direct, alternative au chemin. |
+| `ENABLE_BANKING_REDIRECT_URI` | `${APP_URL}/api/portfolio/connections/enable-banking/callback` | URL de retour déclarée dans Enable Banking. |
+| `ENABLE_BANKING_BASE_URL` | `https://api.enablebanking.com` | Base de l'API. |
+| `ENABLEBANKING_APP_ID` | vide | Ancien nom accepté. |
+| `ENABLEBANKING_PRIVATE_KEY_PATH` | vide | Ancien nom accepté. |
+| `ENABLEBANKING_PRIVATE_KEY` | vide | Ancien nom accepté. |
+| `ENABLEBANKING_REDIRECT_URI` | vide | Ancien nom accepté. |
+| `ENABLEBANKING_BASE_URL` | vide | Ancien nom accepté. |
+
+L'URL de retour doit être identique dans le portail Enable Banking et dans l'application. Elle doit utiliser HTTPS en production.
+
+## Sidecars bancaires
+
+| Variable | Défaut | Description |
+| :--- | :--- | :--- |
+| `BOURSO_CLI_PATH` | détection automatique | Chemin de `bourso-cli`. |
+| `BOURSO_TIMEOUT_MS` | `300000` | Délai maximal d'une synchronisation BoursoBank. |
+| `BOURSO_MAX_OUTPUT_BYTES` | `10485760` | Taille maximale de la sortie du CLI. |
+| `BNP_CLI_PATH` | détection automatique | Chemin de `bnp-direct`. |
+| `BNP_DIRECT_PATH` | vide | Ancien nom accepté. |
+| `BNP_MFA_TIMEOUT_SECONDS` | `180` | Délai de validation forte BNP. |
+| `BNP_TIMEOUT_MS` | `300000` | Délai maximal d'une synchronisation BNP. |
+| `FORTUNEO_CLI_PATH` | détection automatique | Chemin de `fortuneo-sidecar`. |
+| `FORTUNEO_SIDECAR_PATH` | vide | Ancien nom accepté. |
+| `FORTUNEO_OTP_TIMEOUT_SECONDS` | `180` | Délai de saisie du code SMS. |
+| `FORTUNEO_TIMEOUT_MS` | `300000` | Délai maximal d'une synchronisation Fortuneo. |
+
+Les sidecars sont prioritaires sur Enable Banking lorsqu'ils sont configurés pour la même banque.
+
+## Marché et immobilier
+
+| Variable | Défaut | Description |
+| :--- | :--- | :--- |
+| `OPENFIGI_API_KEY` | vide | Augmente les quotas de résolution ISIN. |
+| `INSEE_API_KEY` | vide | Clé de l'API INSEE pour la ré-indexation des prix immobiliers. |
+
+## Réseau et reverse proxy
+
+| Variable | Usage |
+| :--- | :--- |
+| `APP_DOMAIN` | Domaine public utilisé par le Caddyfile, sans `https://`. |
+| `CORS_ORIGINS` | Origines frontend supplémentaires. |
+| `TRUST_PROXY` | À `1` derrière Caddy, Nginx ou Traefik. |
+
+En production Docker avec Caddy :
+
+```bash
+APP_DOMAIN=portfolio.example.com
+APP_URL=https://portfolio.example.com
+TRUST_PROXY=1
+```
+
+## Compilation frontend
+
+| Variable | Usage |
+| :--- | :--- |
+| `VITE_API_URL` | Origine d'API utilisée à la compilation lorsque le frontend est servi séparément du serveur. Valeur vide en déploiement monolithique. |
+
+Cette variable est lue par Vite au moment du build, pas au démarrage du serveur. Modifiez-la, puis relancez `npm run build`.
+
+## Variables Docker
+
+Le fichier `docker-compose.yml` fixe déjà :
+
+```text
+NODE_ENV=production
+HOST=0.0.0.0
+PORT=3001
+SERVE_STATIC=true
+DATABASE_PATH=/app/data/portfolio.db
+REQUIRE_AUTH=true
+```
+
+Le conteneur refuse de démarrer si :
+
+- `BASIC_AUTH_PASSWORD` vaut la valeur d'exemple ;
+- `REQUIRE_AUTH=true` sans `BASIC_AUTH_USER` ou `BASIC_AUTH_PASSWORD` ;
+- `AUTH_SETUP_TOKEN` est défini avec moins de 16 caractères.
+
+## Secrets gérés dans l'interface
+
+Les clés suivantes se saisissent dans `Paramètres > Clés API` et sont chiffrées dans `user_secrets` :
+
+| Clé | Usage |
+| :--- | :--- |
+| `geminiApiKey` | Conseiller IA |
+| `binanceApiKey` | Solde Binance en lecture seule |
+| `binanceSecretKey` | Signature Binance |
+| `etherscanApiKey` | Résolution des tokens EVM |
+| `coinGeckoApiKey` | Cours crypto |
+| `openSeaApiKey` | NFTs (API historique, non exposée dans l'interface actuelle) |
+
+Les identifiants Enable Banking, BoursoBank, BNP et Fortuneo sont traités séparément :
+
+- Enable Banking : configuration globale chiffrée dans `integration_settings` ;
+- sidecars : identifiants de session chiffrés côté serveur, jamais renvoyés au client ;
+- mots de passe et codes secrets bancaires : jamais stockés, demandés à chaque synchronisation.
+
+## Préférences d'interface
+
+Les préférences sont enregistrées dans le navigateur et, pour certaines, dans `user_settings` :
+
+| Préférence | Stockage | Portée |
+| :--- | :--- | :--- |
+| Thème clair ou sombre | `localStorage` | Navigateur |
+| Couleur d'accent | `localStorage` et profil | Profil |
+| Devise d'affichage | `localStorage` et profil | Profil |
+| Langue | `user_settings` | Profil |
+| Sections de comptes | `user_settings` | Profil |
+| Contexte IA sélectionné | `localStorage` | Navigateur et profil |
+| Conversation IA | `localStorage` | Navigateur |
+
+Vider les données du navigateur réinitialise les préférences locales sans supprimer les données serveur.
+
+## Vérification de la configuration
+
+```bash
+curl http://127.0.0.1:3001/api/health
+```
+
+Réponse attendue :
+
+```json
+{
+  "ok": true,
+  "service": "portfolio-dashboard",
+  "uptime": 42,
+  "static": false
+}
+```
+
+La route `/api/portfolio/health` existe aussi, mais elle exige une session. Le démarrage affiche un état des contrôles de sécurité. En production, corrigez tout avertissement avant d'ouvrir l'accès réseau.

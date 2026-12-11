@@ -1,227 +1,298 @@
-# 🪙 Portfolio — Gestion de Budget, Épargne & Patrimoine
+# Portfolio Dashboard
 
-Application personnelle et complète de gestion de patrimoine, de budget de foyer et de stratégie financière : connexion bancaire PSD2 multi-banques (Enable Banking), valorisation immobilière automatisée, suivi des prêts avec amortissement, budget partagé façon **Tricount**, stratégie d'épargne avec calcul d'objectifs, et **Conseiller IA (Gemini 2.5 Flash)** contextualisé avec vos finances réelles.
+Application personnelle et auto-hébergée de gestion de patrimoine, de budget de foyer et de stratégie d'épargne.
 
-Conçue selon une philosophie **Local-First** avec **SQLite**, ultra-rapide, sécurisée (sessions serveur HttpOnly, secrets chiffrés AES-256-GCM), exécutable localement sur votre machine ou déployable sur votre propre serveur/VPS avec HTTPS automatique.
+Portfolio Dashboard réunit dans une seule interface vos comptes bancaires, vos placements, vos biens immobiliers, vos prêts, vos portefeuilles crypto, votre budget partagé et vos objectifs d'épargne. L'application fonctionne avec une base SQLite locale et ne dépend d'aucun service cloud pour stocker vos données.
 
----
+## Sommaire
 
-## ✨ Fonctionnalités Clés
+- [Ce que fait l'application](#ce-que-fait-lapplication)
+- [Principes de conception](#principes-de-conception)
+- [Modules et pages](#modules-et-pages)
+- [Fonctionnalités détaillées](#fonctionnalités-détaillées)
+- [Architecture](#architecture)
+- [Démarrage rapide](#démarrage-rapide)
+- [Première configuration](#première-configuration)
+- [Données, sauvegardes et sécurité](#données-sauvegardes-et-sécurité)
+- [Documentation](#documentation)
+- [Tests et qualité](#tests-et-qualité)
+- [Limites connues](#limites-connues)
+- [Licence](#licence)
 
-### 🏛️ Patrimoine & Open Banking (Nouveau)
-- **Multi-banques via Enable Banking (PSD2 / Open Banking)** : connexion directe et synchronisation de plus de 2000 banques européennes (Crédit Agricole, Société Générale, etc.).
-- **Sidecars bancaires locaux** : pour BoursoBank, BNP Paribas et Fortuneo, un sidecar open source peut remplacer Enable Banking et fournir tous les comptes (courants, livrets, PEA, compte-titres, assurance-vie) ainsi que l'historique complet, sans la limite DSP2 de 90 jours. Le sidecar est utilisé en priorité dès qu'il est configuré.
-- **Immobilier automatisé** : estimation de valeur basée sur l'Open Data des transactions réelles (DVF / Cerema), géocodage officiel IGN et ré-indexation trimestrielle INSEE, complétée par des coefficients déclaratifs (étage, terrasse, DPE, travaux).
-- **Prêts & Emprunts** : calcul des mensualités, du capital restant dû et tableau d'amortissement complet synchronisé avec le patrimoine net.
-- **Marchés & Titres** : suivi des cours d'actions, ETF et cryptos via Yahoo Finance avec conversion en euros et résolution automatique des codes ISIN via OpenFIGI.
-- **Répartition & Parts de propriété** : affectation au prorata pour les comptes joints et les biens immobiliers partagés au sein du foyer (Romain / Sophie).
+## Ce que fait l'application
 
-### 🧾 Budget Foyer & Tricount
-- **Suivi des dépenses et revenus au mois le mois** : qui a payé quoi, répartition personnalisée (50/50, au prorata des revenus ou sur-mesure).
-- **Équilibrage automatique des comptes** : calcul instantané des dettes croisées pour savoir qui doit rembourser qui en fin de mois.
-- **Enveloppes & Poches budgétaires** : suivi des charges fixes, dépenses courantes, loisirs et épargne programmée.
+Portfolio Dashboard répond à cinq besoins :
 
-### 🎯 Stratégie & Objectifs d'Épargne
-- **Poches d'épargne dédiées** : fonds de secours, projets d'achat, investissements.
-- **Simulateur d'effort d'épargne** : calcul dynamique de la capacité d'épargne mensuelle nécessaire pour atteindre un objectif financier à une date donnée.
-- **Simulation avec intérêts composés** : projection temporelle de la valorisation du capital.
+1. **Consolider le patrimoine** : comptes courants, livrets, PEA, compte-titres, assurance-vie, épargne salariale, crypto, immobilier et prêts dans une synthèse unique en euros.
+2. **Suivre le budget du foyer** : dépenses, revenus, répartition entre deux personnes, équilibre des contributions et règlement des dettes.
+3. **Planifier l'épargne** : poches d'épargne, objectifs, rendement attendu, projection à plusieurs années et calcul de l'effort mensuel.
+4. **Suivre les marchés** : cours d'actions, ETF, indices, devises et crypto, avec analyse de la composition réelle des ETF.
+5. **Obtenir une analyse assistée par IA** : un conseiller Gemini reçoit uniquement les volets financiers que vous sélectionnez et peut interroger les cours et simuler des opérations.
 
-### 🤖 Conseiller IA Intégré (Gemini 2.5 Flash)
-- **Chatbot financier contextualisé** : Gemini dispose en direct d'une vue d'ensemble de vos finances (comptes bancaires, soldes, cryptos, poches d'épargne, budget du mois) pour vous offrir un conseil sur-mesure en français et en euros.
-- **Thématiques couvertes** : capacité d'emprunt, rééquilibrage de portefeuille, choix d'allocation, fiscalité, optimisation de budget.
-- **Contrôle de la vie privée** : vous sélectionnez quelles catégories de données transmettre à l'IA avant chaque question.
+L'application est conçue pour un usage personnel ou un foyer de deux personnes. Elle n'est ni un service de paiement, ni un service de conseil financier réglementé.
 
-### 🏦 Banque & Catégorisation Intelligente
-- **Import de relevés CSV bancaires** : support natif des formats Boursorama et banques françaises avec mapping flexible de colonnes.
-- **Catégorisation automatique par IA** : analyse sémantique des libellés d'opérations pour assigner la bonne catégorie et sous-catégorie.
-- **Passerelle vers le budget** : liaison en un clic d'une opération bancaire vers une dépense Tricount.
+## Principes de conception
 
-### ⚡ Portefeuille Crypto & Web3
-- **Suivi des portefeuilles on-chain (EVM)** : synchronisation via l'API Etherscan.
-- **Centralized Exchanges (CEX)** : connexion en lecture seule à votre compte Binance.
-- **NFTs & Objets numériques** : affichage et valorisation de votre collection OpenSea.
-- **Mode discrétion** : masquage en un clic des soldes sensibles.
+- **Local-first** : la base de données est un fichier SQLite. Les secrets sont chiffrés sur le serveur. Aucune base distante n'est nécessaire.
+- **Auto-hébergement** : l'application s'exécute sur votre machine, un NAS, un mini-PC ou un serveur privé.
+- **Deux profils maximum** : un profil par personne, avec mot de passe, session serveur et données séparées.
+- **Lecture seule côté banque** : les connecteurs bancaires consultent les comptes. Aucun virement, paiement ou ordre de bourse n'est exposé.
+- **Traçabilité** : chaque synchronisation bancaire produit un journal, chaque compte produit un relevé de solde quotidien, chaque estimation immobilière conserve sa méthode et son niveau de confiance.
+- **Pas de dépendance obligatoire à un fournisseur** : Enable Banking est optionnel, les sidecars bancaires sont optionnels, les clés API de marché et d'IA sont optionnelles.
 
----
+## Modules et pages
 
-## 🏗️ Architecture & Technologies
+| Page | Route | Rôle |
+| :--- | :--- | :--- |
+| Synthèse | `/` | Patrimoine net, performance, allocation, répartition par compte, positions, flux de trésorerie et dépenses principales. |
+| Patrimoine | `/patrimoine` | Comptes, positions, transactions, connexions bancaires, immobilier et prêts. |
+| Marché | `/market` | Indices, recherche de titres, cours, analyse ETF et exposition réelle du portefeuille. |
+| Budget | `/budget` | Dépenses et revenus du mois, poches budgétaires, équilibre du couple et règlement. |
+| Stratégie | `/strategy` | Revenus, charges, poches d'épargne, objectifs et projection par mois. |
+| Épargne | `/savings` | Suivi des versements réels, capital placé, graphiques et projection. |
+| Conseiller IA | `/ai-analysis` | Question financière avec contexte sélectionnable, outils de marché et historique de conversation. |
+| Paramètres | `/settings/:username` | Couleur du profil, clés API, mot de passe et verrouillage de session. |
 
-| Couche | Technologie |
+Les anciennes routes `/investments`, `/banking` et `/marche` redirigent vers les pages actuelles.
+
+## Fonctionnalités détaillées
+
+### Patrimoine
+
+- Comptes manuels, comptes bancaires synchronisés, comptes d'investissement et comptes crypto.
+- Types de comptes : compte courant, épargne, PEA, compte-titres, crypto, immobilier, prêt, épargne salariale et autre.
+- Positions avec ISIN ou ticker, quantité, prix de revient, prix actuel, devise et classe d'actif.
+- Transactions normalisées avec dédoublonnage, catégorie, date de valeur et statut d'autorisation.
+- Relevés de solde quotidiens par compte.
+- Parts de propriété par compte, avec report du solde non attribué sur le profil propriétaire.
+- Import CSV de transactions ou de positions, avec détection du séparateur, du format de date et du style décimal.
+- Immobilier : géocodage IGN, estimation DVF/Cerema, corrections déclaratives et ré-indexation INSEE.
+- Prêts : mensualité, assurance, frais, tableau d'amortissement, capital restant dû et compte de dette rattaché.
+
+Voir [Patrimoine et comptes](docs/features/patrimoine.md).
+
+### Banques et synchronisation
+
+- **Enable Banking** pour les banques européennes compatibles PSD2.
+- **Sidecars locaux** pour BoursoBank, BNP Paribas et Fortuneo, avec historique complet et positions lorsque le CLI les expose.
+- Priorité automatique du sidecar sur Enable Banking pour la même banque.
+- Validation mobile BoursoBank, validation forte BNP et code SMS Fortuneo.
+- Tâches asynchrones, annulation, délais, verrou par profil et limitation de débit.
+- Journal des synchronisations et réconciliation des comptes absents.
+
+Voir [Connexions bancaires](docs/features/banques.md).
+
+### Budget et Tricount
+
+- Dépenses et revenus par mois.
+- Répartition 50/50, au prorata des revenus, ou à 100 % pour une personne.
+- Calcul de qui a payé, de ce que chacun doit, du solde et du virement de règlement.
+- Poches et sous-poches : charges fixes, dépenses courantes, loisirs, épargne et investissement.
+- Dépense de règlement dédiée qui remet le solde du mois à zéro.
+- Liaison d'une transaction bancaire vers une dépense ou un revenu du budget.
+
+Voir [Budget et Tricount](docs/features/budget-tricount.md).
+
+### Épargne et stratégie
+
+- Stratégie mensuelle avec reconduction automatique du mois précédent.
+- Mode solo ou mode couple, avec vue foyer et vue par personne.
+- Poches avec montant fixe ou pourcentage des revenus.
+- Sous-postes, capital initial, objectif et rendement annuel propre.
+- Calcul du taux d'épargne, du reste à vivre et de l'effort mensuel.
+- Projection avec intérêts composés et estimation de la date d'atteinte des objectifs.
+- Suivi des versements réels et comparaison avec le plan.
+
+Voir [Épargne et stratégie](docs/features/epargne-strategie.md).
+
+### Marché, ETF et crypto
+
+- Cours d'actions, ETF, indices et matières premières via Yahoo Finance.
+- Conversion en euros avec cache et signalement des devises indisponibles.
+- Résolution d'ISIN via OpenFIGI et conversion des symboles BoursoBank vers Yahoo.
+- Analyse look-through des ETF : secteurs, pays et principales sociétés.
+- Wallets EVM sur Ethereum, BNB Chain, Polygon, Arbitrum, Base, Optimism, Avalanche et Mantle.
+- Bitcoin via Blockstream, Solana via RPC public, Binance en lecture seule, Hyperliquid, Aptos et portefeuilles manuels.
+- Rafraîchissement des cours et recalcul de la valeur des comptes d'investissement.
+
+Voir [Marché, ETF et crypto](docs/features/marche-crypto.md).
+
+### Conseiller IA
+
+- Modèle principal Gemini 2.5 Flash, avec modèles de repli.
+- Huit volets de contexte sélectionnables : comptes, immobilier et prêts, crypto, budget, épargne réelle, stratégie, ETF et historique du patrimoine.
+- Aperçu du texte exact transmis avant l'envoi.
+- Outils de recherche de titres, cotation, analyse ETF, indices, simulation d'intérêts composés et rééquilibrage.
+- Clé API conservée dans le coffre serveur, jamais dans le navigateur.
+
+Voir [Assistant IA](docs/features/assistant-ia.md).
+
+### Synthèse
+
+- Patrimoine net et performance sur 1 jour, 7 jours, 1 mois, 1 an, depuis le début de l'année ou depuis le début du suivi.
+- Allocation entre liquidités, investissements et crypto.
+- Répartition par compte et par enveloppe.
+- Positions détaillées et plus-values ; rendement net d'impôt des livrets et comptes d'épargne.
+- Flux de trésorerie, graphique des dépenses et principales dépenses.
+- Horloge des marchés et avertissement sur les devises non converties.
+
+Voir [Synthèse et tableau de bord](docs/features/dashboard.md).
+
+## Architecture
+
+```text
+Navigateur
+  React 18 + TypeScript + Vite + Tailwind
+        |
+        | HTTPS, cookie de session HttpOnly
+        v
+Serveur Express (port 3001)
+  Routes /api/portfolio  -> patrimoine, banques, marché, immobilier, prêts
+  Routes /api/database   -> historique, transactions, budget, épargne, CSV, réglages
+        |
+        +--> SQLite (portfolio.db)
+        +--> Coffre AES-256-GCM (user_secrets)
+        +--> Fichiers locaux (data/, backups/)
+        +--> Services externes optionnels
+```
+
+Services externes utilisés selon vos choix :
+
+| Domaine | Service |
 | :--- | :--- |
-| **Frontend** | React 18, TypeScript 5, Vite (avec support natif HTTPS en dev), Tailwind CSS |
-| **Dataviz** | Recharts, Lucide Icons, Thème sombre "Noir & Or" soigné |
-| **Backend API** | Node.js, Express, better-sqlite3 |
-| **Base de données** | SQLite local (`portfolio.db` en dev, `data/portfolio.db` en Docker), sauvegardes cohérentes via `npm run db:backup` |
-| **Sécurité** | Sessions serveur HttpOnly par profil, secrets chiffrés AES-256-GCM, HTTP Basic Auth obligatoire par défaut en production, création de profil protégée par jeton |
-| **Intelligence Artificielle** | Google Gemini 2.5 Flash |
-| **Open Banking** | Enable Banking API (PSD2 / AIS via JWT RS256 signés localement) |
-| **Sources de données** | Yahoo Finance, OpenFIGI, DVF / Cerema, IGN Géoplateforme, INSEE, CoinGecko, Binance, Etherscan |
+| Banque PSD2 | Enable Banking et la banque choisie |
+| Sidecars | bourso-cli, bnp-direct, fortuneo-sidecar |
+| Marché | Yahoo Finance, OpenFIGI |
+| Immobilier | IGN Géoplateforme, DVF/Cerema, INSEE |
+| Crypto | CoinGecko, Binance, Blockstream, RPC EVM et Solana |
+| API NFT historique | OpenSea |
+| IA | Google Gemini |
 
----
+La technologie, les dossiers et les flux sont décrits dans [Architecture](docs/architecture.md).
 
-## 🐳 Pourquoi Docker, Dockerfile & Caddy ?
-
-Vous trouverez à la racine un `Dockerfile`, un `docker-compose.yml` et un dossier `deploy/Caddyfile` :
-- **Pour le local au quotidien** : Vous n'avez pas besoin de Docker (`npm start` suffit).
-- **Pour l'accès mobile & serveur permanent** : Si vous souhaitez héberger l'application sur un mini-PC, NAS ou VPS afin d'y accéder depuis votre smartphone, lancez `docker compose --profile tls up -d --build`. Caddy génère et renouvelle **automatiquement un certificat HTTPS Let's Encrypt gratuit** pour votre nom de domaine. Sans le profil `tls`, seul le port loopback `127.0.0.1:3001` est publié.
-- C'est ce qui garantit une URL HTTPS stable et permanente requise par les redirections bancaires d'Enable Banking.
-
-> [!IMPORTANT]
-> **Base Docker** : le conteneur utilise `/app/data/portfolio.db`, monté depuis `./data`. Avant le premier démarrage, arrêtez l'application locale puis préparez la base avec `npm run db:prepare-docker`. Sans cette étape, Docker démarre sur une base vide. Le script refuse d'écraser une base Docker non vide sans `--force`, vérifie l'intégrité SQLite et applique les permissions `0600`.
->
-> `data/` est ignoré par Git car il contient des données personnelles. Sauvegardez séparément `data/portfolio.db`, `data/.portfolio-secret` et `data/.portfolio-session-secret` : sans les deux clés, les secrets et sessions existants ne peuvent plus être déchiffrés/validés.
->
-> **Accès Docker** : copiez `.env.production.example` vers `.env.production`, puis renseignez `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` et `AUTH_SETUP_TOKEN` (`openssl rand -hex 24`). `docker-compose.yml` impose `REQUIRE_AUTH=true` : sans Basic Auth, le conteneur refuse de démarrer. Sans `AUTH_SETUP_TOKEN`, la création de profil est désactivée.
-
-Pour plus de détails, consultez le guide complet dans [`docs/deployment.md`](docs/deployment.md).
-
----
-
-## 🚀 Démarrage Rapide
+## Démarrage rapide
 
 ### Prérequis
-- Node.js 18 ou version supérieure
-- npm
 
-### 1. Installation
+- Node.js 18 ou version supérieure. Node.js 22 est recommandé et utilisé par l'image Docker.
+- npm.
+- Python 3.11 ou version supérieure uniquement pour les sidecars bancaires.
+- Docker uniquement pour le déploiement conteneurisé.
+
+### Installation locale
+
 ```bash
 git clone https://github.com/Romaindujardin/Portfolio-Dashboard.git
 cd Portfolio-Dashboard
 npm install
-```
-
-### 2. Lancement en Développement (avec HTTPS activé)
-```bash
 npm start
 ```
-Cette commande démarre simultanément :
-1. **Le serveur Express** sur `http://127.0.0.1:3001`
-2. **L'application Vite** en HTTPS sur **`https://localhost:5173`**
 
-> [!TIP]
-> **Certificat SSL local :** Au premier lancement sur `https://localhost:5173`, votre navigateur peut afficher un avertissement de sécurité standard lié au certificat auto-signé généré par Vite (`basic-ssl`). Cliquez simplement sur *« Avancé »* puis *« Continuer vers le site »*.
+`npm start` lance deux processus :
 
----
+- le serveur Express sur `http://127.0.0.1:3001` ;
+- l'interface Vite sur `https://localhost:5173`.
 
-## 🔐 Sécurité & données sensibles
+Ouvrez `https://localhost:5173`. Le certificat local est auto-signé : le navigateur affiche un avertissement au premier lancement. Acceptez le certificat pour continuer.
 
-- **Authentification par profil** : chaque profil (Romain / Sophie) possède son propre mot de passe (8 caractères minimum). Le serveur émet un cookie de session `portfolio_session` **HttpOnly**, `SameSite=Lax`, valable 7 jours. Les routes `/api` protégées refusent toute requête sans session (seules la santé, la connexion et le callback OAuth restent publics), et un `user_id` différent de la session est rejeté (`403 USER_MISMATCH`). Un changement de mot de passe invalide les anciens jetons.
-- **Création de profil protégée** : en production, `/auth/setup` exige `AUTH_SETUP_TOKEN` (16 caractères minimum, à générer avec `openssl rand -hex 24`). Sans ce jeton, la création de profil est désactivée ; les profils existants continuent de fonctionner. Le code est saisi une fois dans l'interface, puis pour chaque nouveau profil.
-- **GET sans effet de bord** : le nettoyage des doublons d'autorisations bancaires n'est plus déclenché par une lecture. Il s'exécute après une synchronisation bancaire (BoursoBank, BNP, Fortuneo) ou via `POST /api/portfolio/transactions/cleanup-duplicates`.
-- **Coffre de secrets** : les clés API Gemini, Binance, Etherscan, CoinGecko et OpenSea, ainsi que l'identifiant client BoursoBank, le numéro client BNP et l'identifiant Fortuneo, ne sont pas stockés dans le navigateur ni dans `user_settings`. Ils sont chiffrés au repos en **AES-256-GCM** dans la table `user_secrets`, rattachés au profil, et ne sont jamais renvoyés en clair par l'API. Le mot de passe BoursoBank et les codes secrets BNP/Fortuneo ne sont jamais enregistrés : ils sont saisis à chaque synchronisation. Les appels authentifiés Gemini, Etherscan, CoinGecko, Binance et OpenSea passent par des proxies serveur.
-- **Administration** : la configuration globale Enable Banking (Application ID, clé PEM, URL de retour) n'est modifiable que par les profils listés dans `ADMIN_USERS` (séparés par des virgules). Si la variable est absente, le profil le plus ancien fait office d'administrateur ; `canManage=false` est renvoyé aux autres profils et l'API répond `403` sur toute mutation.
-- **En-têtes de sécurité** : Express applique une CSP **Report-Only** par défaut et collecte les violations sur `/api/csp-report`. Après analyse, `CSP_MODE=enforce` active le blocage. Caddy ne duplique pas la CSP : Express reste la source unique pour que le mode soit réellement appliqué. Les autres en-têtes (HSTS, `X-Frame-Options`, `Permissions-Policy`, COOP/CORP) sont posés par les deux couches.
-- **Clés locales** : `data/.portfolio-secret` (chiffrement des secrets) et `data/.portfolio-session-secret` (signature des sessions) sont générés automatiquement en `0600`. Sauvegardez-les avec la base : sans eux, les secrets et sessions existants ne peuvent plus être déchiffrés/validés. On peut aussi fournir `PORTFOLIO_SECRET_KEY` et `PORTFOLIO_SESSION_SECRET`.
-- **Sauvegardes** : `npm run db:backup` crée une sauvegarde SQLite cohérente dans `backups/`. Les sauvegardes de plus de **30 jours** (`BACKUP_RETENTION_DAYS`) sont purgées automatiquement ; la purge peut aussi être lancée avec `npm run db:prune-backups` (`-- --days 7`, `-- --dry-run`). La suppression d'un profil purge immédiatement les copies accessibles dans `BACKUP_DIR` avant de compacter chaque fichier ; les copies externes ou hors ligne restent soumises à la rétention. Pour restaurer, arrêtez le serveur puis lancez `npm run db:restore -- [fichier.db]` (le script refuse de s'exécuter si des fichiers `-wal`/`-shm` indiquent un serveur actif, sauf `--force`).
-- **Suppression de profil** : `DELETE /api/portfolio/users/:username` supprime les données du profil, ses secrets, ses identifiants et ses miroirs disque, purge les sauvegardes accessibles, puis invalide sa session. Les comptes partagés sont transférés à un co-owner avant la suppression.
-
----
-
-## 🔒 Configuration d'Enable Banking (Multi-Banques)
-
-1. Créez un compte et une application sur le portail [Enable Banking](https://enablebanking.com/).
-2. Téléchargez votre clé privée RSA (fichier `.pem`) et notez votre **Application ID**.
-3. Dans les paramètres de votre application sur le portail Enable Banking, ajoutez exactement l'URL de redirection suivante dans **Redirect URIs** :
-   ```text
-   https://localhost:5173/api/portfolio/connections/enable-banking/callback
-   ```
-   *(En production sur un serveur, remplacez `localhost:5173` par votre nom de domaine HTTPS).*
-4. Dans l'application Portfolio Dashboard, rendez-vous sur la page **Patrimoine > Connexions**.
-5. Cliquez sur **« Configurer l'intégration »**, renseignez votre Application ID et collez le contenu de votre clé privée PEM.
-6. Recherchez votre établissement bancaire (ex: *BoursoBank*, *BNP*, *Crédit Agricole*), lancez la connexion et validez l'authentification forte sur l'application de votre banque !
-
-> [!NOTE]
-> La configuration globale Enable Banking est partagée par tous les profils mais sa modification est réservée aux administrateurs définis par `ADMIN_USERS` (par exemple `ADMIN_USERS=Romain,Sophie`). Sans cette variable, le profil créé en premier est administrateur. Les autres profils peuvent connecter leurs banques et synchroniser leurs comptes, mais ne peuvent ni modifier ni supprimer les identifiants de l'application.
-
----
-
-## 🔌 Sidecars Bancaires Locaux (BoursoBank, BNP, Fortuneo)
-
-Pour trois banques, l'application peut utiliser un **sidecar local en lecture seule** à la place d'Enable Banking. Le sidecar contourne les limites DSP2 (historique de 90 jours, PEA/CTO exclus) et importe l'intégralité des comptes et opérations, ainsi que les positions lorsque le CLI les expose.
-
-| Banque | Dépôt | Commande détectée | Identifiants |
-| :--- | :--- | :--- | :--- |
-| **BoursoBank** | `bourso-cli` | `bourso-cli` (`BOURSO_CLI_PATH`) | identifiant client mémorisable ; mot de passe saisi à chaque synchro |
-| **BNP Paribas** | [Romaindujardin/bnp-cli](https://github.com/Romaindujardin/bnp-cli) | `bnp-direct` (`BNP_CLI_PATH`) | numéro client mémorisable ; code secret 6 chiffres saisi à chaque synchro |
-| **Fortuneo** | [Romaindujardin/fortuneo-cli](https://github.com/Romaindujardin/fortuneo-cli) | `fortuneo-sidecar` (`FORTUNEO_CLI_PATH`) | identifiant mémorisable ; mot de passe saisi à chaque synchro |
-
-### Priorité et non-régression
-
-- Dès qu'une connexion sidecar existe pour une banque, **Enable Banking n'est plus utilisé pour cette banque** : les connexions DSP2 correspondantes sont marquées `sidecarLinked` et leurs comptes sont archivés pour éviter les doublons.
-- Une synchronisation Enable Banking forcée sur une banque remplacée est refusée avec le code `SIDECAR_PRIORITY`.
-- Si le sidecar est retiré, les connexions Enable Banking redeviennent disponibles.
-- **« Tout synchroniser »** ne lance pas les sidecars BoursoBank, BNP et Fortuneo : ils exigent un code secret à chaque exécution. La synchronisation globale les renvoie en `CREDENTIALS_REQUIRED` et l'interface invite à saisir les identifiants dans le modal sidecar.
-
-### Installation
+### Démarrage séparé
 
 ```bash
-# BNP Paribas
-pipx install "git+https://github.com/Romaindujardin/bnp-cli.git@v0.2.0"
-pipx inject bnp-cli curl-cffi
-
-# Fortuneo
-pipx install "git+https://github.com/Romaindujardin/fortuneo-cli.git@v0.2.0"
+npm run server
+npm run dev
 ```
 
-Installez BoursoBank selon son propre dépôt, puis définissez `BOURSO_CLI_PATH`, `BNP_CLI_PATH` et `FORTUNEO_CLI_PATH` dans `.env` (ou placez les binaires dans le `PATH` pour BNP et Fortuneo).
-
-> [!IMPORTANT]
-> Le sidecar BoursoBank utilise la commande `summary` du CLI pour lire le cash réel du compte-titres. Utilisez une version du fork qui expose cette commande (0.5.3 ou plus). Avec une version plus ancienne, les comptes-titres sont synchronisés en `partial` ; le cash est effacé et le solde du compte sert de valeur de repli.
-
-### Validation forte BNP
-
-Le serveur crée un répertoire privé `0700` pour chaque job. Le CLI BNP y écrit `mfa-request.json` (`0600`) et attend `mfa-response.json`. L'interface affiche le type de validation (SMS ou approbation dans l'application BNP), puis transmet uniquement le code ou l'action choisie. Aucune valeur de formulaire, aucun cookie et aucun jeton CSRF ne quitte le CLI. Le mot de passe BNP n'est jamais stocké ni réutilisé entre deux connexions.
-
-### Fortuneo et 2FA
-
-Le mot de passe Fortuneo est transmis sur `stdin` au CLI. La synchronisation s'exécute en tâche de fond : si Fortuneo demande un code SMS, l'API expose un challenge `otp_required` et l'interface saisit le code **sans relancer la synchronisation**. Le CLI garde la même session ouverte et échange le code via `otp-request.json` / `otp-response.json` dans un répertoire privé `0700` ; le code appartient donc bien au SMS qui vient d'être envoyé. Seul l'identifiant peut être mémorisé (`fortuneoLogin`), jamais le mot de passe ni le code. Les cookies de session Fortuneo ne sont pas persistés sur disque.
-
-Le délai de saisie du code est réglable avec `FORTUNEO_OTP_TIMEOUT_SECONDS` (défaut : 180 s, bornes 10–900 s). `FORTUNEO_TIMEOUT_MS` doit rester supérieur à ce délai (défaut : `(FORTUNEO_OTP_TIMEOUT_SECONDS + 120) × 1000`).
-
-> [!IMPORTANT]
-> Les sidecars exécutent des CLI Python locaux : ils nécessitent un accès réseau à la banque et ne fonctionnent pas dans le conteneur Docker par défaut, sauf si les CLI et leurs dépendances y sont installés. Toutes les commandes sont strictement en lecture seule : aucun paiement, virement ou ordre n'est exposé.
-
----
-
-## 🗺️ Feuille de Route (Roadmap)
-
-Les grandes fonctionnalités (marché live, ETF look-through, passerelle Enable
-Banking → Tricount, conseiller IA enrichi) sont déjà implémentées. Les
-prochains chantiers portent sur la robustesse et l'exploitation :
-
-### 🔐 1. Finaliser le modèle multi-profils
-- Permissions co-owner explicites (lecture/écriture vs opérations destructives).
-- Clés `localStorage` Tricount/Savings préfixées par profil.
-- Paramètres d'intégration Enable Banking / BoursoBank par profil.
-
-### 🗄️ 2. Fiabiliser la persistance
-- Migrations versionnées (`user_version` + table `schema_migrations`).
-- `busy_timeout` SQLite et transactions explicites pour les opérations multi-étapes.
-- Planification automatique des sauvegardes et test de restauration régulier.
-
-### 🚀 3. Dette technique et déploiement
-- Migration React Router v6 → v7 (corrige les 2 advisories `npm audit`).
-- Code-splitting des routes pour réduire le bundle JavaScript (> 1,2 Mo).
-- CI GitHub Actions : tests, type-check, lint, build, audit.
-
----
-
-## 🧪 Tests & Qualité
-
-Le projet dispose d'une suite de tests complète (280 tests automatisés avec Vitest) garantissant la fiabilité des calculs financiers, du chiffrement, des sessions et des synchronisations :
+### Production locale
 
 ```bash
-npm test              # Exécute l'ensemble des 280 tests
-npm run test:watch    # Mode surveillance interactif
-npm run test:coverage # Rapport de couverture de code
-npm run type-check    # Vérification stricte TypeScript
-npm run lint          # Analyse ESLint
+npm run build
+NODE_ENV=production npm start
 ```
 
-Les tests s'exécutent sur une base SQLite temporaire isolée sans jamais altérer votre base de données réelle `portfolio.db`.
+En production, Express sert le dossier `dist/` et l'API sur la même origine.
 
----
+### Docker
 
-## 📄 Licence
+```bash
+cp .env.production.example .env.production
+# Renseignez BASIC_AUTH_USER, BASIC_AUTH_PASSWORD et AUTH_SETUP_TOKEN.
+npm run db:prepare-docker
+docker compose --profile tls up -d --build
+```
 
-Ce projet est distribué sous licence MIT.
+Le guide complet se trouve dans [Déploiement](docs/deployment.md).
+
+## Première configuration
+
+1. **Créer un profil.** Au premier lancement, l'application demande un nom et un mot de passe de 8 caractères minimum. En production, la création est protégée par `AUTH_SETUP_TOKEN`.
+2. **Choisir les préférences.** La couleur d'accent, la devise d'affichage et le thème se règlent dans les paramètres du profil.
+3. **Configurer les clés API utiles.** Les clés Gemini, Binance, Etherscan, CoinGecko et OpenSea se saisissent dans les paramètres. Elles sont chiffrées côté serveur.
+4. **Connecter une banque.** Utilisez Enable Banking ou un sidecar local depuis `Patrimoine > Connexions`.
+5. **Importer ou saisir les comptes.** Un compte manuel, un import CSV ou une synchronisation bancaire alimente la synthèse.
+6. **Définir la stratégie d'épargne.** Renseignez les revenus, les charges et les poches pour obtenir une projection.
+
+Les variables d'environnement et les réglages sont détaillés dans [Configuration](docs/configuration.md).
+
+## Données, sauvegardes et sécurité
+
+- La base de développement est `portfolio.db`. La base Docker est `data/portfolio.db`.
+- Les secrets sont chiffrés avec AES-256-GCM dans la table `user_secrets`.
+- La clé de chiffrement est `data/.portfolio-secret` et la clé de session est `data/.portfolio-session-secret`, toutes deux en mode `0600`.
+- Les mots de passe des profils sont hachés avec scrypt et un sel unique.
+- Les sessions utilisent un cookie `portfolio_session` HttpOnly, SameSite=Lax, valable 7 jours.
+- Les sauvegardes SQLite se créent avec `npm run db:backup` et se purgent selon `BACKUP_RETENTION_DAYS`, 30 jours par défaut.
+- La suppression d'un profil efface ses données, ses secrets et ses sauvegardes accessibles.
+
+Les détails sont dans [Sécurité](docs/security.md) et [Base de données](docs/database.md).
+
+## Documentation
+
+| Document | Contenu |
+| :--- | :--- |
+| [Index de la documentation](docs/README.md) | Parcours de lecture selon votre profil. |
+| [Installation](docs/installation.md) | Installation locale, Docker, sidecars et première connexion. |
+| [Configuration](docs/configuration.md) | Toutes les variables d'environnement et les réglages. |
+| [Architecture](docs/architecture.md) | Composants, dossiers, flux de données et choix techniques. |
+| [Sécurité](docs/security.md) | Authentification, secrets, sessions, CSP et modèle de menace. |
+| [API HTTP](docs/api.md) | Routes, méthodes, formats de requête et codes d'erreur. |
+| [Base de données](docs/database.md) | Schéma SQLite, migrations, sauvegardes et restauration. |
+| [Exploitation](docs/operations.md) | Sauvegardes, supervision, mises à jour et incidents. |
+| [Développement](docs/development.md) | Scripts, tests, conventions et organisation du code. |
+| [Dépannage](docs/troubleshooting.md) | Causes et solutions des erreurs courantes. |
+| [Fonctionnalités](docs/features/README.md) | Un guide par domaine fonctionnel. |
+| [Déploiement](docs/deployment.md) | VPS, Docker, Caddy, Tailscale et Cloudflare. |
+| [Confidentialité](docs/privacy.md) | Données traitées et services tiers. |
+| [Conditions d'utilisation](docs/terms.md) | Cadre d'usage et absence de conseil financier. |
+
+Cartes techniques :
+
+- [Serveur](server/README.md) : routes, services, connecteurs et modèle de données.
+- [Interface](src/README.md) : pages, composants, contextes et utilitaires.
+
+## Tests et qualité
+
+```bash
+npm test              # 333 tests Vitest
+npm run test:watch    # mode surveillance
+npm run test:coverage # rapport de couverture
+npm run type-check    # vérification TypeScript
+npm run lint          # analyse ESLint
+npm run build         # build de production
+```
+
+Les tests utilisent une base SQLite temporaire et des faux CLI bancaires. Ils ne modifient pas votre base réelle.
+
+## Limites connues
+
+- L'application ne remplace pas votre banque. Les soldes et transactions dépendent de la disponibilité des fournisseurs.
+- Enable Banking ne fournit en général que 90 jours d'historique initial et exclut certains produits comme le PEA ou le compte-titres.
+- Le CLI BNP ne fournit pas les positions détaillées. Un PEA ou un compte-titres BNP est valorisé par son solde global.
+- Une position Fortuneo sans ISIN ni ticker conserve le prix fourni par le sidecar et ne peut pas être rafraîchie automatiquement.
+- Les sidecars sont des CLI Python locaux. Ils ne fonctionnent pas dans l'image Docker par défaut.
+- Les estimations immobilières sont indicatives. Les départements 57, 67, 68 et 976 ne sont pas couverts par DVF.
+- Les cours de marché, les taux de change et les réponses de l'IA peuvent être indisponibles ou inexacts.
+- L'application n'implémente pas de second facteur applicatif. Utilisez un mot de passe long, HTTPS et, si l'application est exposée, une protection réseau ou un reverse proxy authentifiant.
+
+## Licence
+
+La licence déclarée dans `package.json` est MIT. Aucun fichier `LICENSE` distinct n'est présent dans le dépôt.

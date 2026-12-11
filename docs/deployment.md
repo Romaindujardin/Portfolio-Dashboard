@@ -1,7 +1,8 @@
 # Déploiement accessible depuis plusieurs appareils
 
-Objectif : une URL HTTPS fixe, utilisable depuis un ordinateur ou un téléphone,
-sans tunnel temporaire.
+Ce guide décrit une installation accessible depuis un ordinateur ou un téléphone, avec une URL HTTPS fixe et sans tunnel temporaire. Il complète [Installation](installation.md) et [Exploitation](operations.md).
+
+Objectif : une URL HTTPS stable, utilisable depuis plusieurs appareils.
 
 ## Pourquoi pas Vercel pour toute l'application ?
 
@@ -178,6 +179,8 @@ Puis dans `.env.production` :
 
 ```bash
 BOURSO_CLI_PATH=/home/portfolio/.local/bin/bourso-cli
+BOURSO_TIMEOUT_MS=300000
+BOURSO_MAX_OUTPUT_BYTES=10485760
 BNP_CLI_PATH=/home/portfolio/.local/bin/bnp-direct
 FORTUNEO_CLI_PATH=/home/portfolio/.local/bin/fortuneo-sidecar
 BNP_MFA_TIMEOUT_SECONDS=180
@@ -187,6 +190,10 @@ FORTUNEO_TIMEOUT_MS=300000
 ```
 
 Le CLI BoursoBank doit exposer la commande `summary` (fork 0.5.3 ou plus) : elle fournit le cash réel et les positions dans le même appel. Avec une version plus ancienne, les comptes-titres restent en statut `partial` ; leur cash est effacé et le solde du compte sert de valeur de repli.
+
+Les trois sidecars détectent aussi leur commande dans `~/.local/bin` et dans le `PATH`. Le CLI BNP ne fournit pas de positions détaillées : un PEA ou un compte-titres BNP est valorisé par son solde global. Une position Fortuneo sans ISIN ni ticker garde le prix du sidecar et ne peut pas être rafraîchie par le service de marché.
+
+La synchronisation BoursoBank est asynchrone : le serveur renvoie un `jobId`, attend la validation mobile (`mfa_required`) et expose l'annulation du job. `BOURSO_TIMEOUT_MS` doit rester supérieur au délai de validation mobile du CLI (300 000 ms par défaut). Le dashboard n'affiche pas de QR code.
 
 Avec Docker, montez les binaires et leurs dépendances dans le conteneur, ou
 lancez l'application directement avec `npm start` sur l'hôte. Le sidecar est
@@ -240,22 +247,22 @@ docker compose --profile tls up -d --build
 
 ## Sans domaine : Tailscale Funnel
 
-Si tu n'as pas de nom de domaine, Tailscale Funnel peut fournir une URL HTTPS
+Si vous n'avez pas de nom de domaine, Tailscale Funnel peut fournir une URL HTTPS
 fixe du type `https://machine.tailnet.ts.net`, sans ouvrir de ports.
 
-1. installer Tailscale sur le serveur (ou la machine qui héberge l'app) ;
-2. se connecter et activer HTTPS/Funnel dans la console Tailscale ;
-3. lancer l'app, puis `tailscale funnel 3001` ;
-4. récupérer l'URL affichée par `tailscale funnel status` ;
-5. utiliser cette URL pour `APP_URL` et l'URL de retour Enable Banking.
+1. Installez Tailscale sur le serveur ou la machine qui héberge l'application.
+2. Connectez-vous et activez HTTPS/Funnel dans la console Tailscale.
+3. Lancez l'application, puis `tailscale funnel 3001`.
+4. Récupérez l'URL affichée par `tailscale funnel status`.
+5. Utilisez cette URL pour `APP_URL` et l'URL de retour Enable Banking.
 
 La machine doit rester allumée et connectée à Tailscale. Funnel est accessible
 depuis Internet : garder impérativement la protection Basic auth.
 
 ## Sans IP publique : tunnel Cloudflare nommé
 
-Un **Quick Tunnel** (`trycloudflare.com`) change d'URL à chaque redémarrage : il
-ne convient pas à une URL de retour Enable Banking stable. Un **tunnel nommé**
+Un Quick Tunnel (`trycloudflare.com`) change d'URL à chaque redémarrage : il
+ne convient pas à une URL de retour Enable Banking stable. Un tunnel nommé
 avec un domaine Cloudflare donne une URL fixe, sans ouvrir les ports 80/443.
 
 Principe :
@@ -290,7 +297,8 @@ Chaque profil « Romain / Sophie » possède désormais son propre mot de passe
 (8 caractères minimum). Le serveur délivre un cookie de session HttpOnly,
 SameSite=Lax, valable 7 jours, et refuse toute route `/api` protégée sans
 session ou avec un `user_id` différent du profil authentifié (les routes de
-santé, de connexion et le callback OAuth restent publics). Les clés API et les
+connexion, `/api/health` et le callback OAuth restent publics ;
+`/api/portfolio/health` exige une session). Les clés API et les
 identifiant client BoursoBank, le numéro client BNP et l'identifiant Fortuneo
 sont chiffrés côté serveur, rattachés au profil, ne sont plus stockés dans le
 navigateur et ne sont jamais renvoyés en clair par l'API. Le mot de passe

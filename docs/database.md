@@ -1,0 +1,333 @@
+# Base de données
+
+## Fichier
+
+| Contexte | Chemin |
+| :--- | :--- |
+| Développement | `./portfolio.db` |
+| Docker | `/app/data/portfolio.db` |
+| Sauvegardes | `./backups/portfolio-backup-*.db` |
+| Clé AES | `data/.portfolio-secret` |
+| Clé de session | `data/.portfolio-session-secret` |
+
+SQLite est ouvert en mode WAL avec les clés étrangères activées. Les fichiers `-wal` et `-shm` accompagnent la base pendant l'exécution. Une sauvegarde correcte les intègre ou les supprime après checkpoint.
+
+## Principes
+
+- Les identifiants sont des UUID ou des chaînes préfixées (`property:`, `loan:`).
+- Les montants sont des `REAL` arrondis au centime par le code métier.
+- Les dates métier sont des chaînes ISO `AAAA-MM-JJ`.
+- Les horodatages techniques sont des chaînes ISO 8601.
+- Les booléens sont des entiers `0` ou `1`.
+- Les structures variables sont stockées en JSON texte : `metadata_json`, `raw_json`, `method_detail`.
+- Les migrations sont additives : `CREATE TABLE IF NOT EXISTS` et `ALTER TABLE ADD COLUMN`.
+
+## Tables
+
+### Identité et sécurité
+
+| Table | Rôle | Clé |
+| :--- | :--- | :--- |
+| `user_credentials` | Mot de passe scrypt et version de session | `username` |
+| `user_secrets` | Secrets chiffrés par profil | `(user_id, key_name)` |
+| `integration_settings` | Configuration globale Enable Banking | `provider` |
+
+Il n'existe pas de table `portfolio_users`. La liste des profils affichés vient du navigateur ; l'existence d'un mot de passe vient de `user_credentials`.
+
+### Patrimoine
+
+| Table | Rôle | Relation |
+| :--- | :--- | :--- |
+| `accounts` | Comptes | `user_id`, `connection_id` |
+| `account_ownerships` | Parts de propriété | `account_id` vers `accounts` |
+| `holdings` | Positions | `account_id` vers `accounts` |
+| `transactions` | Opérations | `account_id` vers `accounts` |
+| `balance_snapshots` | Soldes quotidiens | `account_id` vers `accounts` |
+| `price_cache` | Cache de cours | `ticker` |
+| `security_master` | Correspondance ISIN vers ticker | `isin` |
+
+### Connexions
+
+| Table | Rôle | Relation |
+| :--- | :--- | :--- |
+| `connectors` | Connexions bancaires | `user_id` |
+| `sync_runs` | Journal de synchronisation | `connection_id`, `user_id` |
+
+### Immobilier et prêts
+
+| Table | Rôle | Relation |
+| :--- | :--- | :--- |
+| `properties` | Biens | `account_id` |
+| `property_valuations` | Historique d'estimation | `property_id` vers `properties` |
+| `loans` | Prêts | `account_id`, `property_id` |
+
+### Modules historiques
+
+| Table | Rôle |
+| :--- | :--- |
+| `tricount_expenses` | Dépenses du budget |
+| `tricount_incomes` | Revenus du budget |
+| `tricount_configs` | Configuration mensuelle |
+| `savings_strategies` | Stratégie d'épargne |
+| `savings_monthly_strategies` | Stratégies mensuelles |
+| `user_settings` | Préférences et mappings |
+| `bank_csv_uploads` | Imports CSV |
+| `wallets` | Portefeuilles historiques |
+| `wallet_assets` | Actifs des wallets historiques |
+| `wallet_nfts` | NFTs des wallets historiques |
+
+## Relations
+
+```text
+connectors 1 --- n accounts
+accounts 1 --- n transactions
+accounts 1 --- n holdings
+accounts 1 --- n balance_snapshots
+accounts 1 --- n account_ownerships
+accounts 1 --- 0..1 properties
+properties 1 --- n property_valuations
+properties 1 --- n loans
+accounts 1 --- 0..n loans
+user_credentials 1 --- n user_secrets (logique, sans clé étrangère)
+```
+
+Les suppressions en cascade effacent les transactions, positions et relevés d'un compte supprimé. Les biens et prêts référencent leur compte avec `ON DELETE SET NULL` : supprimer le compte ne supprime pas le bien ni le prêt.
+
+## Index importants
+
+| Index | Usage |
+| :--- | :--- |
+| `idx_accounts_user_provider_external` | Un compte externe unique par fournisseur |
+| `idx_transactions_account_dedup` | Dédoublonnage des transactions |
+| `idx_transactions_account_date` | Historique par compte |
+| `idx_snapshots_account_date` | Un relevé par jour et par compte |
+| `idx_holdings_account_ticker` | Une position par ticker et par compte |
+| `idx_sync_runs_connection` | Journal récent d'une connexion |
+| `idx_ownership_account_owner` | Une part par profil et par compte |
+
+## Relevés et dédoublonnage
+
+### Relevés
+
+Un relevé de solde est enregistré par compte et par jour. La contrainte d'unicité empêche les doublons. Les relevés servent à la courbe de patrimoine et à la performance.
+
+### Transactions
+
+Une transaction est dédoublonnée par :
+
+1. l'identifiant fournisseur ;
+2. sinon une empreinte `date + montant + libellé`.
+
+La fenêtre de relecture est de 7 jours avant la dernière transaction connue. Le premier import demande 90 jours.
+
+### Positions
+
+Le ticker est unique par compte. Deux positions sans ticker peuvent coexister. Une position Fortuneo sans identifiant peut conserver un prix manuel.
+
+## Chiffrement
+
+Les valeurs de `user_secrets` et `integration_settings` sont des chaînes :
+
+```text
+v1:<iv>:<tag>:<chiffré>
+```
+
+La clé provient de `PORTFOLIO_SECRET_KEY` ou de `data/.portfolio-secret`. La base seule ne suffit pas à lire les secrets.
+
+## Sauvegarde
+
+### Commande
+
+```bash
+npm run db:backup
+```
+
+Le script :
+
+1. ouvre la base ;
+2. effectue un checkpoint WAL ;
+3. utilise l'API `backup` de SQLite ;
+4. vérifie l'intégrité ;
+5. supprime les fichiers WAL/SHM de la copie ;
+6. applique les permissions `0600` ;
+7. applique la rétention.
+
+Exemple de fichier :
+
+```text
+backups/portfolio-backup-2026-12-11T10-00-00-000Z.db
+```
+
+### Rétention
+
+```bash
+BACKUP_RETENTION_DAYS=30
+```
+
+La purge s'applique après chaque sauvegarde et manuellement :
+
+```bash
+npm run db:prune-backups
+npm run db:prune-backups -- --days 7
+npm run db:prune-backups -- --days 7 --dry-run
+```
+
+`BACKUP_RETENTION_DAYS=0` purge toutes les sauvegardes. Utilisez cette valeur avec prudence.
+
+### Sauvegarde à froid
+
+Pour une copie manuelle :
+
+1. arrêtez le serveur ;
+2. copiez `portfolio.db` ;
+3. copiez éventuellement `data/.portfolio-secret` et `data/.portfolio-session-secret` ;
+4. redémarrez.
+
+Ne copiez jamais `portfolio.db` pendant une écriture sans passer par l'API backup : vous risquez une copie incohérente.
+
+### Sauvegarde hors site
+
+Une sauvegarde locale ne protège pas d'une panne de disque ou d'un vol. Copiez régulièrement :
+
+- la base ;
+- la clé de chiffrement ;
+- éventuellement les miroirs JSON de `data/`.
+
+Chiffrez la copie hors site. Elle contient des données financières et des secrets chiffrés.
+
+## Restauration
+
+### Commande
+
+```bash
+npm run db:restore
+npm run db:restore -- backups/portfolio-backup-2026-12-11T10-00-00-000Z.db
+```
+
+Le script :
+
+1. refuse de restaurer si `-wal` ou `-shm` indique un serveur actif ;
+2. vérifie l'intégrité et la présence de `user_settings` ;
+3. crée une sauvegarde de sécurité `portfolio-before-restore-*.db` ;
+4. copie la sauvegarde vers un fichier temporaire ;
+5. vérifie à nouveau ;
+6. remplace la base ;
+7. supprime les anciens WAL/SHM ;
+8. applique les permissions.
+
+Options :
+
+```bash
+npm run db:restore -- --force
+```
+
+`--force` ignore le contrôle WAL/SHM. À utiliser seulement si vous êtes certain qu'aucun processus n'écrit.
+
+### Après restauration
+
+1. Redémarrez le serveur.
+2. Vérifiez `/api/health`.
+3. Ouvrez la synthèse.
+4. Vérifiez une connexion bancaire.
+5. Vérifiez qu'une clé API est toujours « configurée ».
+
+Si les secrets sont illisibles, la clé de chiffrement ne correspond pas.
+
+## Restauration sur une autre machine
+
+1. Installez l'application.
+2. Arrêtez-la.
+3. Copiez `portfolio.db` dans le dossier attendu.
+4. Copiez `data/.portfolio-secret`.
+5. Copiez éventuellement `data/.portfolio-session-secret`.
+6. Démarrez.
+
+Sans la clé AES, les comptes, transactions et positions restent lisibles, mais les clés API et la configuration Enable Banking ne le sont plus.
+
+## Docker
+
+### Préparer la base
+
+```bash
+npm run db:prepare-docker
+```
+
+Le script copie `portfolio.db` vers `data/portfolio.db` avec vérification d'intégrité. Il refuse d'écraser une base non vide sans `--force`.
+
+### Sauvegarder dans Docker
+
+```bash
+docker compose exec -e BACKUP_DIR=/app/data/backups app node scripts/backup-database.js
+```
+
+La variable `BACKUP_DIR` est indispensable : sans elle, le script écrit dans `/app/backups`, hors du volume persistant. La sauvegarde est alors écrite dans `/app/data/backups`, donc dans le volume `./data`.
+
+### Restaurer dans Docker
+
+1. Arrêtez le conteneur.
+2. Remplacez `data/portfolio.db` par la sauvegarde.
+3. Vérifiez les permissions.
+4. Redémarrez.
+
+Le script `db:restore` fonctionne aussi sur l'hôte si `DATABASE_PATH` pointe vers `data/portfolio.db`.
+
+## Données du navigateur
+
+Certaines données ne sont pas dans SQLite :
+
+| Clé | Contenu |
+| :--- | :--- |
+| `portfolio_users` | Liste locale des profils |
+| `portfolio_current_user` | Profil actif |
+| `portfolio_theme` | Thème |
+| `user_settings_<profil>` | Préférences locales |
+| `savings_strategy_<profil>` | Stratégie |
+| `portfolio_monthly_savings_strategies` | Stratégies mensuelles |
+| `portfolio_tricount_expenses` | Dépenses |
+| `portfolio_tricount_incomes` | Revenus |
+| `portfolio_tricount_monthly_configs` | Configs mensuelles |
+| `wealth_history_<profil>` | Historique de patrimoine |
+| `ai_context_selection_<profil>` | Contexte IA |
+| `ai_advisor_conversation_<profil>` | Conversation IA |
+
+Le budget, l'épargne et les réglages sont synchronisés vers SQLite. La conversation IA et l'historique de patrimoine restent locaux.
+
+## Diagnostic
+
+### Taille
+
+```bash
+ls -lh portfolio.db
+sqlite3 portfolio.db "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
+```
+
+### Intégrité
+
+```bash
+sqlite3 portfolio.db "PRAGMA integrity_check;"
+```
+
+### Compter les lignes
+
+```bash
+sqlite3 portfolio.db "SELECT COUNT(*) FROM accounts;"
+sqlite3 portfolio.db "SELECT COUNT(*) FROM transactions;"
+```
+
+### Verrous
+
+Une erreur `database is locked` indique généralement :
+
+- un second processus qui écrit ;
+- une restauration lancée pendant que le serveur tourne ;
+- un disque lent ou plein.
+
+Arrêtez les autres processus et réessayez. Ne supprimez pas `-wal` ou `-shm` à chaud.
+
+## Limites
+
+- SQLite convient à un usage personnel, pas à des centaines d'écritures concurrentes.
+- Les sauvegardes ne contiennent pas la clé de chiffrement.
+- Les copies faites hors application ne bénéficient pas de la purge de profil.
+- Les migrations ne sont pas versionnées par un outil dédié.
+- Un fichier corrompu ne se répare pas toujours automatiquement.
