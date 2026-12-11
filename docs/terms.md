@@ -1,6 +1,6 @@
 # Conditions d'utilisation
 
-Dernière mise à jour : 26 octobre 2026
+Dernière mise à jour : 11 décembre 2026
 
 ## 1. Objet
 
@@ -50,7 +50,15 @@ exclues légalement.
 ## 7. Propriété intellectuelle
 
 Le code et les éléments propres à l'application sont protégés par les règles
-applicables. Les marques, logos et données appartenant à des tiers restent la
+applicables. L'application est distribuée sous Apache 2.0 + Commons Clause ;
+le texte complet figure dans [LICENSE](../LICENSE).
+
+L'utilisation personnelle, non commerciale, éducative ou de recherche est
+autorisée. L'usage interne au sein d'une entreprise pour les besoins personnels
+de ses salariés est aussi permis, tant que l'application n'est pas proposée à
+des clients externes. Toute vente, intégration dans un produit commercial ou
+exploitation comme service à des tiers est interdite sans autorisation écrite
+du titulaire des droits. Les marques, logos et données appartenant à des tiers restent la
 propriété de leurs titulaires respectifs.
 
 ## 8. Données personnelles

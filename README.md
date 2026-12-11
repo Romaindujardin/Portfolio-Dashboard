@@ -4,6 +4,8 @@ Application personnelle et auto-hébergée de gestion de patrimoine, de budget d
 
 Portfolio Dashboard réunit dans une seule interface vos comptes bancaires, vos placements, vos biens immobiliers, vos prêts, vos portefeuilles crypto, votre budget partagé et vos objectifs d'épargne. L'application fonctionne avec une base SQLite locale et ne dépend d'aucun service cloud pour stocker vos données.
 
+Le code est publié sous licence Apache 2.0 + Commons Clause. Le texte complet et les droits d'usage figurent dans [LICENSE](LICENSE).
+
 ## Sommaire
 
 - [Ce que fait l'application](#ce-que-fait-lapplication)
@@ -295,4 +297,8 @@ Les tests utilisent une base SQLite temporaire et des faux CLI bancaires. Ils ne
 
 ## Licence
 
-La licence déclarée dans `package.json` est MIT. Aucun fichier `LICENSE` distinct n'est présent dans le dépôt.
+Le code est distribué sous **Apache License 2.0 + Commons Clause**. Le texte complet figure dans [LICENSE](LICENSE).
+
+Vous pouvez consulter, modifier et partager le code pour un usage personnel, non commercial, éducatif ou de recherche. L'usage interne au sein d'une entreprise pour les besoins personnels de ses salariés est aussi autorisé, tant que l'application n'est pas proposée à des clients externes. Vous ne pouvez pas vendre l'application, l'intégrer dans un produit commercial, ni l'exploiter comme service, y compris sous forme de SaaS, d'hébergement payant ou de prestation, sans autorisation écrite du titulaire des droits.
+
+Cette licence est dite « source-available » : le code est public, mais la Commons Clause ajoute une restriction commerciale. Elle n'est pas approuvée par l'Open Source Initiative.

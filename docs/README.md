@@ -42,11 +42,13 @@ Cette documentation décrit l'application telle qu'elle fonctionne réellement. 
 | Erreurs courantes | [Dépannage](troubleshooting.md) |
 | Données personnelles | [Confidentialité](privacy.md) |
 | Cadre d'utilisation | [Conditions](terms.md) |
+| Licence et droits d'usage | [LICENSE](../LICENSE) |
 
 ## Organisation des documents
 
 ```text
 README.md                     Présentation générale et démarrage
+LICENSE                       Apache 2.0 + Commons Clause
 docs/
   README.md                   Cet index
   installation.md             Installation locale, Docker, sidecars
