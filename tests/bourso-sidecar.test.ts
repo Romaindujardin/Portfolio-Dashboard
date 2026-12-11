@@ -1,6 +1,9 @@
 import "./shims";
 import Database from "better-sqlite3";
-import { describe, it, expect, beforeEach } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { afterEach, describe, it, expect, beforeEach } from "vitest";
 import { initializePortfolioSchema } from "../server/db/portfolioSchema.js";
 import { PortfolioRepository } from "../server/services/portfolioRepository.js";
 import {
@@ -13,6 +16,8 @@ import {
   getBoursoStatus,
   migrateLegacyBoursoCredentials,
   sanitizeBoursoConnectorMetadata,
+  extractJsonFromOutput,
+  syncBoursoSidecar,
   BOURSO_PROVIDER,
 } from "../server/services/boursoSidecarService.js";
 import { encryptJson } from "../server/lib/secrets.js";
@@ -288,6 +293,29 @@ date,date_op,label,amount,currency
     expect(txs[0].externalId).toBe("tx_12345");
   });
 
+  it("valorise un compte d'investissement avec son cash réel, même sans position", () => {
+    const account = repo.upsertSyncedAccount("Romain", {
+      provider: BOURSO_PROVIDER,
+      externalId: "bourso-pea-sans-position",
+      name: "PEA sans position",
+      type: "PEA",
+      currency: "EUR",
+      balance: 200,
+      cashBalance: 100,
+    });
+
+    expect(repo.getOverview("Romain").byType.PEA).toBe(100);
+
+    repo.upsertHolding("Romain", account.id, {
+      ticker: "CW8.PA",
+      name: "Amundi MSCI World",
+      quantity: 1,
+      price: 50,
+    });
+
+    expect(repo.getOverview("Romain").byType.PEA).toBe(150);
+  });
+
   it("convertBoursoSymbolToYahoo convertit fidèlement les codes Boursorama en tickers Yahoo Finance", () => {
     expect(convertBoursoSymbolToYahoo("1rPMC")).toBe("MC.PA");
     expect(convertBoursoSymbolToYahoo("1rTPE500")).toBe("PE500.PA");
@@ -360,5 +388,197 @@ date,date_op,label,amount,currency
     // Vérifier que la holding crypto n'a pas été écrasée par Yahoo
     const cryptoHoldings = repo.listHoldings(crypto.id, "Romain");
     expect(cryptoHoldings[0].price).toBe(2500);
+  });
+
+  describe("synchronisation avec le cash réel de Bourso", () => {
+    const USER = "TestBoursoCash";
+    let tempDir: string;
+    let cliPath: string;
+
+    const fakeCli = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const command = args[0];
+
+if (command === "accounts") {
+  console.log(\`
+Account {
+    id: "acc_banking",
+    name: "Compte courant",
+    balance: 2500.00,
+    bank_name: "BoursoBank",
+    kind: Banking,
+}
+Account {
+    id: "acc_pea",
+    name: "PEA",
+    balance: 15000.00,
+    bank_name: "BoursoBank",
+    kind: Trading,
+}
+\`);
+  process.exit(0);
+}
+
+if (command === "summary") {
+  const mode = process.env.BOURSO_FAKE_SUMMARY_MODE || "initial";
+  if (mode === "error") {
+    console.error("résumé indisponible");
+    process.exit(1);
+  }
+  const sold = mode === "sold";
+  if (mode === "missing-positions") {
+    console.log(JSON.stringify({
+      schema: "bourso-sidecar/trading-summary/v1",
+      accountId: "acc_pea",
+      name: "PEA",
+      currency: "EUR",
+      balance: 15420.75,
+      cash: 120.75,
+      valuation: 15300,
+      total: 15420.75
+    }));
+    process.exit(0);
+  }
+  const positions = sold
+    ? []
+    : [{
+        symbol: "1rTCW8",
+        label: "AMUNDI ETF",
+        permalink: "",
+        quantity: { value: 30, decimals: 0, currency: "EUR" },
+        buyingPrice: { value: 400, decimals: 2, currency: "EUR" },
+        amount: { value: 15300, decimals: 2, currency: "EUR" },
+        last: { value: 510, decimals: 2, currency: "EUR" },
+        var: { value: 0, decimals: 2, currency: "EUR" },
+        gainLoss: { value: 3300, decimals: 2, currency: "EUR" },
+        gainLossPercent: { value: 27.5, decimals: 2, currency: "EUR" },
+        lastMovementDate: "2026-01-01"
+      }];
+  console.log(JSON.stringify({
+    schema: "bourso-sidecar/trading-summary/v1",
+    accountId: "acc_pea",
+    name: "PEA",
+    currency: "EUR",
+    balance: 15420.75,
+    cash: sold ? 15420.75 : 120.75,
+    valuation: sold ? 0 : 15300,
+    total: 15420.75,
+    positions
+  }));
+  process.exit(0);
+}
+
+if (command === "transactions") {
+  console.log("date,date_op,label,amount,currency,category,reference,balance");
+  console.log("2026-10-01,2026-10-01,Test,-10.00,EUR,Test,ref1,2490.00");
+  process.exit(0);
+}
+
+console.error("commande inconnue: " + command);
+process.exit(2);
+`;
+
+    const sync = () =>
+      syncBoursoSidecar({
+        repository: repo,
+        userId: USER,
+        customerId: "customer",
+        password: "password",
+        pages: 1,
+      });
+
+    beforeEach(() => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "bourso-fake-"));
+      cliPath = path.join(tempDir, "bourso-cli");
+      fs.writeFileSync(cliPath, fakeCli, { mode: 0o755 });
+      fs.chmodSync(cliPath, 0o755);
+      process.env.BOURSO_CLI_PATH = cliPath;
+      process.env.BOURSO_FAKE_SUMMARY_MODE = "initial";
+    });
+
+    afterEach(() => {
+      delete process.env.BOURSO_CLI_PATH;
+      delete process.env.BOURSO_FAKE_SUMMARY_MODE;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it("extrait le JSON utile d'une sortie de logs", () => {
+      const output = `INFO bourso_cli > login\n{"cash":120.75,"positions":[]}\n`;
+      expect(extractJsonFromOutput(output)).toEqual({
+        cash: 120.75,
+        positions: [],
+      });
+    });
+
+    it("importe le cash réel et supprime les positions vendues", async () => {
+      const first = await sync();
+      expect(first.errors).toEqual([]);
+      expect(first.holdingsSynced).toBe(1);
+
+      const pea = repo
+        .listAccounts(USER)
+        .find((account: any) => account.type === "PEA");
+      expect(pea.balance).toBe(15420.75);
+      expect(pea.cashBalance).toBe(120.75);
+      expect(repo.listHoldings(pea.id, USER)).toHaveLength(1);
+
+      process.env.BOURSO_FAKE_SUMMARY_MODE = "sold";
+      const second = await sync();
+      expect(second.errors).toEqual([]);
+
+      const updated = repo.getAccount(pea.id, USER);
+      expect(updated.balance).toBe(15420.75);
+      expect(updated.cashBalance).toBe(15420.75);
+      expect(repo.listHoldings(pea.id, USER)).toHaveLength(0);
+    });
+
+    it("ne supprime aucune position si la section positions est absente", async () => {
+      await sync();
+
+      process.env.BOURSO_FAKE_SUMMARY_MODE = "missing-positions";
+      const result = await sync();
+
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toMatchObject({
+        accountId: "acc_pea",
+        step: "positions",
+      });
+
+      const pea = repo
+        .listAccounts(USER)
+        .find((account: any) => account.type === "PEA");
+      expect(pea.balance).toBe(15420.75);
+      expect(pea.cashBalance).toBe(120.75);
+      expect(repo.listHoldings(pea.id, USER)).toHaveLength(1);
+
+      const run = db
+        .prepare("SELECT status FROM sync_runs ORDER BY rowid DESC LIMIT 1")
+        .get();
+      expect(run.status).toBe("partial");
+    });
+
+    it("conserve le cash et signale une erreur si le résumé échoue", async () => {
+      await sync();
+
+      process.env.BOURSO_FAKE_SUMMARY_MODE = "error";
+      const result = await sync();
+
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toMatchObject({
+        accountId: "acc_pea",
+        step: "positions",
+      });
+
+      const pea = repo
+        .listAccounts(USER)
+        .find((account: any) => account.type === "PEA");
+      expect(pea.cashBalance).toBe(120.75);
+      expect(repo.listHoldings(pea.id, USER)).toHaveLength(1);
+
+      const run = db
+        .prepare("SELECT status FROM sync_runs ORDER BY rowid DESC LIMIT 1")
+        .get();
+      expect(run.status).toBe("partial");
+    });
   });
 });

@@ -166,7 +166,7 @@ describe("API patrimoine — positions et valorisation", () => {
     });
     expect(created.status).toBe(201);
     const account = (created.body as { account: Record<string, unknown> }).account;
-    expect(account).toMatchObject({ type: "PEA", balance: 1000, cashBalance: 0 });
+    expect(account).toMatchObject({ type: "PEA", balance: 1000, cashBalance: null });
 
     const holdingResponse = await postJson(
       `/portfolio/accounts/${account.id}/holdings`,

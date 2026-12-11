@@ -527,6 +527,15 @@ export const syncAccount = (accountId: string, userId: string) =>
 
 // ─── Sidecar BoursoBank ─────────────────────────────────────────────────────
 
+export interface SidecarError {
+  account?: string;
+  accountId?: string;
+  name?: string;
+  step?: string;
+  error: string;
+  code?: string;
+}
+
 export interface SidecarSyncResult {
   status: string;
   accountsSynced: number;
@@ -534,7 +543,7 @@ export interface SidecarSyncResult {
   holdingsSynced?: number;
   archivedAccounts?: number;
   connection: Connection;
-  errors?: Array<{ account?: string; error: string; code?: string }>;
+  errors?: SidecarError[];
   message?: string;
 }
 
@@ -562,7 +571,7 @@ export const connectBoursoSidecar = (
     transactionsImported: number;
     holdingsSynced: number;
     connection: Connection;
-    errors?: unknown[];
+    errors?: SidecarError[];
   }>("/sidecar/bourso/connect", {
     ...json({ user_id: userId, ...payload }),
   });
@@ -577,7 +586,7 @@ export const syncBoursoSidecar = (
     transactionsImported: number;
     holdingsSynced: number;
     connection: Connection;
-    errors?: unknown[];
+    errors?: SidecarError[];
   }>("/sidecar/bourso/sync", {
     ...json({ user_id: userId, ...(payload || {}) }),
   });

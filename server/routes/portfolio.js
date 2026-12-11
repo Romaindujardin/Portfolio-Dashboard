@@ -982,13 +982,9 @@ export function createPortfolioRouter({
         );
       }
       const balance = round2(asNumber(req.body?.balance, { min: -1e12, max: 1e12 }));
-      const isInvestment = INVESTMENT_TYPES.has(type);
-      // Les liquidités d'un compte d'investissement valent 0 par défaut : le
-      // solde saisi peut déjà représenter les positions. Sans position, la
-      // synthèse utilise de toute façon le solde total.
-      const cashBalance = isInvestment
-        ? round2(asNumber(req.body?.cash_balance, { fallback: 0 }))
-        : asOptionalNumber(req.body?.cash_balance);
+      // Un champ vide signifie « liquidités inconnues », pas « zéro euro ».
+      // La synthèse utilise alors le solde total du compte.
+      const cashBalance = asOptionalNumber(req.body?.cash_balance);
       const rawLogo = asOptionalString(req.body?.logo, 500);
       const logo = rawLogo || resolveAccountLogo({ name, provider: PROVIDERS.MANUAL }, null);
       const account = repository.createAccount(userId, {

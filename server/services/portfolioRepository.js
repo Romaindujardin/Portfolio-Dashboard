@@ -334,6 +334,7 @@ export class PortfolioRepository {
         type: data.type || existing.type,
         currency: data.currency || existing.currency,
         balance: data.balance,
+        cashBalance: data.cashBalance,
         availableBalance: data.availableBalance,
         iban: data.iban || existing.iban,
         connectionId: data.connectionId || existing.connectionId,
@@ -1649,9 +1650,12 @@ export class PortfolioRepository {
       const isInvestment = ["PEA", "SECURITIES", "CRYPTO", "EMPLOYEE_SAVINGS"].includes(
         account.type,
       );
+      // Pour un compte d'investissement, le cash est la poche de liquidités
+      // réelle. Elle compte même quand aucune position n'est présente : le
+      // solde bancaire inclut déjà les positions et ne doit pas la remplacer.
       const value =
-        isInvestment && holdings.length > 0
-          ? (account.cashBalance ?? 0) * accountRate + holdingsValue
+        isInvestment && account.cashBalance != null
+          ? account.cashBalance * accountRate + holdingsValue
           : account.balance * accountRate;
 
       if (account.type === "LOAN" || value < 0) debts += Math.abs(value);

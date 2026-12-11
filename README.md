@@ -163,7 +163,10 @@ pipx inject bnp-cli curl-cffi
 pipx install "git+https://github.com/Romaindujardin/fortuneo-cli.git@v0.2.0"
 ```
 
-Installez BoursoBank selon son propre dépôt, puis vérifiez que la commande est dans le `PATH` ou définissez `BOURSO_CLI_PATH`, `BNP_CLI_PATH` et `FORTUNEO_CLI_PATH` dans `.env`.
+Installez BoursoBank selon son propre dépôt, puis définissez `BOURSO_CLI_PATH`, `BNP_CLI_PATH` et `FORTUNEO_CLI_PATH` dans `.env` (ou placez les binaires dans le `PATH` pour BNP et Fortuneo).
+
+> [!IMPORTANT]
+> Le sidecar BoursoBank utilise la commande `summary` du CLI pour lire le cash réel du compte-titres. Utilisez une version du fork qui expose cette commande (0.5.3 ou plus). Avec une version plus ancienne, les comptes-titres sont synchronisés en `partial` et le cash reste inchangé.
 
 ### Validation forte BNP
 

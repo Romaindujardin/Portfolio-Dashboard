@@ -325,6 +325,20 @@ export const extractCsvFromOutput = (stdout, headerStartsWith) => {
   return lines.slice(idx).join("\n").trim();
 };
 
+export const extractJsonFromOutput = (stdout) => {
+  const lines = (stdout || "").split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      return JSON.parse(line);
+    } catch {
+      // La ligne peut être un log : on continue vers le haut.
+    }
+  }
+  throw new Error("JSON introuvable dans la sortie bourso-cli.");
+};
+
 export const getBoursoSavedCredentials = (repository, userId) => {
   if (!userId) return null;
   const customerId = getUserSecret(
@@ -649,6 +663,45 @@ export const syncBoursoSidecar = async ({
           }
         }
 
+        const isTrading = kind === "trading";
+        let snapshot = null;
+        let snapshotError = null;
+
+        // Le cash d'un compte-titres est fourni par Bourso dans le résumé de
+        // trading. On ne le recalcule jamais à partir du solde et des positions.
+        if (isTrading) {
+          try {
+            const { stdout: summaryStdout } = await runBoursoCli({
+              args: ["summary", "--account", rawAcc.id],
+              customerId,
+              password,
+            });
+            snapshot = extractJsonFromOutput(summaryStdout);
+            if (snapshot?.schema !== "bourso-sidecar/trading-summary/v1") {
+              throw new Error(
+                "Schéma de résumé de trading bourso-cli inattendu.",
+              );
+            }
+            if (
+              snapshot?.cash == null ||
+              !Number.isFinite(Number(snapshot.cash))
+            ) {
+              throw new Error(
+                "Le résumé de trading bourso-cli ne contient pas de cash valide.",
+              );
+            }
+          } catch (summaryErr) {
+            snapshotError = summaryErr;
+          }
+        }
+
+        // Le solde et le cash doivent venir du même appel : un mouvement entre
+        // les deux commandes rendrait la poche de liquidités incohérente.
+        const summaryBalance = Number(snapshot?.balance);
+        const accountBalance = Number.isFinite(summaryBalance)
+          ? round2(summaryBalance)
+          : rawAcc.balance;
+
         const syncedAccount = repository.upsertSyncedAccount(userId, {
           provider: BOURSO_PROVIDER,
           externalId: `bourso-${rawAcc.id}`,
@@ -656,8 +709,8 @@ export const syncBoursoSidecar = async ({
           name: decodeHtmlEntities(rawAcc.name),
           type: accountType,
           currency: "EUR",
-          balance: rawAcc.balance,
-          cashBalance: kind === "trading" ? rawAcc.balance : null,
+          balance: accountBalance,
+          ...(snapshot ? { cashBalance: round2(Number(snapshot.cash)) } : {}),
           lastSyncAt: nowIso(),
           metadata: {
             boursoId: rawAcc.id,
@@ -668,50 +721,81 @@ export const syncBoursoSidecar = async ({
 
         accountsSynced++;
 
-        // 2. Si compte de trading (PEA / CTO) : extraire les positions
-        if (kind === "trading") {
-          try {
-            const { stdout: posStdout } = await runBoursoCli({
-              args: ["positions", "--account", rawAcc.id, "--format", "csv"],
-              customerId,
-              password,
+        // 2. Si compte de trading (PEA / CTO) : importer les positions et le cash
+        //    depuis le résumé Bourso. Une erreur de résumé ne modifie pas le cash.
+        if (isTrading) {
+          if (snapshotError) {
+            errors.push({
+              accountId: rawAcc.id,
+              name: rawAcc.name,
+              step: "positions",
+              error: snapshotError.message,
             });
-            const posCsv = extractCsvFromOutput(posStdout, "symbol,");
-            const parsedPos = parseCsvText(posCsv);
+          } else {
+            try {
+              if (!Array.isArray(snapshot.positions)) {
+                throw new Error(
+                  "Le résumé de trading bourso-cli ne contient pas de liste de positions.",
+                );
+              }
 
-            let totalHoldingsValue = 0;
-            for (const row of parsedPos.rows) {
-              const qty = Number(row.quantity) || 0;
-              const lastPrice = Number(row.last) || 0;
-              const buyingPrice = Number(row.buying_price) || 0;
-              const amount = Number(row.amount) || qty * lastPrice;
-              const costBasis = buyingPrice > 0 ? buyingPrice * qty : null;
-              const rawSymbol = (row.symbol || "").trim();
-              const yahooTicker = convertBoursoSymbolToYahoo(rawSymbol);
+              const seenHoldingIds = new Set();
 
-              repository.upsertHolding(userId, syncedAccount.id, {
-                isin: /^[A-Z]{2}[A-Z0-9]{10}$/i.test(rawSymbol) ? rawSymbol.toUpperCase() : null,
-                ticker: yahooTicker || rawSymbol || null,
-                name: decodeHtmlEntities(row.label || row.symbol),
-                quantity: qty,
-                costBasis,
-                price: lastPrice,
-                value: amount,
-                assetClass: "EQUITY",
+              for (const position of snapshot.positions) {
+                const qty = Number(position?.quantity?.value) || 0;
+                if (qty <= 0) continue;
+                const lastPrice = Number(position?.last?.value) || 0;
+                const buyingPrice = Number(position?.buyingPrice?.value) || 0;
+                const amount =
+                  Number(position?.amount?.value) || qty * lastPrice;
+                const costBasis = buyingPrice > 0 ? buyingPrice * qty : null;
+                const rawSymbol = String(position?.symbol || "").trim();
+                const yahooTicker = convertBoursoSymbolToYahoo(rawSymbol);
+
+                const holding = repository.upsertHolding(
+                  userId,
+                  syncedAccount.id,
+                  {
+                    isin: /^[A-Z]{2}[A-Z0-9]{10}$/i.test(rawSymbol)
+                      ? rawSymbol.toUpperCase()
+                      : null,
+                    ticker: yahooTicker || rawSymbol || null,
+                    name: decodeHtmlEntities(
+                      position?.label || rawSymbol || "Position Bourso",
+                    ),
+                    quantity: qty,
+                    costBasis,
+                    price: lastPrice,
+                    value: amount,
+                    assetClass: "EQUITY",
+                  },
+                );
+                seenHoldingIds.add(holding.id);
+                holdingsSynced++;
+              }
+
+              // Réconciliation : une position absente du résumé a été vendue.
+              // On ne supprime qu'après un résumé réussi.
+              for (const existing of repository.listHoldings(
+                syncedAccount.id,
+                userId,
+              )) {
+                if (!seenHoldingIds.has(existing.id)) {
+                  repository.deleteHolding(
+                    existing.id,
+                    syncedAccount.id,
+                    userId,
+                  );
+                }
+              }
+            } catch (posErr) {
+              errors.push({
+                accountId: rawAcc.id,
+                name: rawAcc.name,
+                step: "positions",
+                error: posErr.message,
               });
-              holdingsSynced++;
-              totalHoldingsValue += amount;
             }
-
-            // Mettre à jour la poche liquidités (espèces) du PEA / compte titres
-            if (holdingsSynced > 0) {
-              const cashPart = Math.max(0, round2(rawAcc.balance - totalHoldingsValue));
-              repository.updateAccount(syncedAccount.id, userId, {
-                cashBalance: cashPart,
-              });
-            }
-          } catch (posErr) {
-            console.warn(`Positions non extraites pour le compte ${rawAcc.name}:`, posErr.message);
           }
         }
 

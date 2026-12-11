@@ -186,6 +186,8 @@ FORTUNEO_OTP_TIMEOUT_SECONDS=180
 FORTUNEO_TIMEOUT_MS=300000
 ```
 
+Le CLI BoursoBank doit exposer la commande `summary` (fork 0.5.3 ou plus) : elle fournit le cash réel et les positions dans le même appel. Avec une version plus ancienne, les comptes-titres restent en statut `partial` et leur cash n'est pas mis à jour.
+
 Avec Docker, montez les binaires et leurs dépendances dans le conteneur, ou
 lancez l'application directement avec `npm start` sur l'hôte. Le sidecar est
 prioritaire sur Enable Banking dès qu'une connexion sidecar existe pour la

@@ -411,6 +411,14 @@ const ConnectionsTab: React.FC<ConnectionsTabProps> = ({
       setTargetConnectionId(null);
       reloadBoursoStatus();
       await onReload();
+      const errors = Array.isArray(res.errors) ? res.errors : [];
+      if (errors.length > 0) {
+        notify(
+          "error",
+          `BoursoBank synchronisée partiellement : ${errors[0]?.error || "erreur de positions"}. Les positions ou le cash peuvent être incomplets.`,
+        );
+        return;
+      }
       notify(
         "success",
         `BoursoBank synchronisée via le sidecar ! ${res.accountsSynced} compte(s) (courant, livrets, PEA), ${res.transactionsImported} transaction(s), ${res.holdingsSynced} position(s).`,
